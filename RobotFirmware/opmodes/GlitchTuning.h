@@ -68,4 +68,61 @@ inline LineTuning testTuning() {
     t.brakeMs     = shorterMs(t.brakeMs);          // 80 -> 64
     return t;
 }
+
+// ── Left / right turns at junctions (into and out of terminals) ───────────
+// 21 Nov, Line Bench, turn into P2 with pivotMs 75: turn deg 44 and 72
+// (good is 80-100). The robot then sat crooked over the main line and the
+// next step counted it as a junction (LR- d3, an extra route entry), which
+// broke the retraces. SDK (LineTuning.h): "Turns land short -> raise
+// pivotMs". Only left()/right() steps use this; corners keep testTuning()'s
+// 75 (corners worked in Start to Park).
+// TUNE ON LINE BENCH (D-pad LEFT/RIGHT): turn deg 80-100 = good;
+// under 80 -> raise by 10; turns past the branch / over 100 -> lower by 10.
+inline constexpr uint16_t TURN_PIVOT_MS = 100;   // ESTIMATE, not yet run
+
+inline LineTuning junctionTurnTuning() {
+    LineTuning t = testTuning();
+    t.pivotMs = TURN_PIVOT_MS;
+    return t;
+}
+
+// ── Slow approach to a Pick-Up end bar ────────────────────────────────────
+// 21 Nov, with COREs: followToEnd() crosses the end bar, confirms the line
+// has ended, then brakes, so the robot's front ends a few cm past the bar
+// and pushes the CORE. Into P terminals only: slower, fewer end-confirm
+// ticks, full brake pulse = less overshoot (reduces it, cannot remove it).
+// ESTIMATES, not yet run. Robot stops before the bar / "line lost" faults
+// -> raise SLOW_END_SPEED a little or ENDCONFIRM back to 3.
+inline constexpr float   SLOW_END_SPEED    = 0.20f;  // followSpeed 0.28 normally
+inline constexpr float   SLOW_JUNC_SPEED   = 0.18f;  // crossing the bar, 0.20 normally
+inline constexpr uint8_t SLOW_END_CONFIRM  = 2;      // SDK 4
+inline constexpr uint16_t SLOW_END_BRAKE_MS = 80;    // SDK 80 (testTuning 64)
+
+inline LineTuning slowEndTuning() {
+    LineTuning t = testTuning();
+    t.followSpeed     = SLOW_END_SPEED;
+    t.junctionSpeed   = SLOW_JUNC_SPEED;
+    t.endConfirmTicks = SLOW_END_CONFIRM;
+    t.brakeMs         = SLOW_END_BRAKE_MS;
+    return t;
+}
+
+// followToEnd() with the slow tuning, then back to normal.
+inline ActionPtr slowFollowToEnd(LineActions& la) {
+    return sequential({
+        instant([&la] { la.setTuning(slowEndTuning()); }),
+        la.followToEnd(),
+        instant([&la] { la.setTuning(testTuning()); }),
+    });
+}
+
+// left()/right() with the longer pivot roll, then back to normal tuning.
+// LineActions& is passed in: each OpMode has its own.
+inline ActionPtr junctionTurn(LineActions& la, bool left) {
+    return sequential({
+        instant([&la] { la.setTuning(junctionTurnTuning()); }),
+        left ? la.left() : la.right(),
+        instant([&la] { la.setTuning(testTuning()); }),
+    });
+}
 }  // namespace glitch

@@ -17,6 +17,8 @@
 //    RB          markHere()  — remember the junction the robot is stopped on
 //    A           retraceTo() — back to the marked junction (after a U-turn)
 //    LB          follow into the black box, then park(ms)
+//    RT          clear the fault ONLY (route memory and mark kept), e.g.
+//                 then A again to retry a retrace that stopped early
 //    Y           STOP everything + fresh start (fault, counts, route cleared)
 //                 -> press Y after picking the robot up and placing it again
 //    LT          exits the OpMode (controller)
@@ -73,6 +75,11 @@ public:
             lastStep = "STOP (Y)";
         }
 
+        if (gamepad1.justPressed(BTN_RT) && !isActionRunning()) {
+            lineActions.clearFault();               // fault only: route + mark kept
+            lastStep = "clear fault (RT)";
+        }
+
         if (!isActionRunning()) {                   // one step at a time
             if (gamepad1.justPressed(BTN_X)) {
                 lastStep = "to junction";
@@ -82,10 +89,10 @@ public:
                 runAction(lineActions.followToEnd());
             } else if (gamepad1.justPressed(BTN_DPAD_LEFT)) {
                 lastStep = "left";
-                runAction(lineActions.left());
+                runAction(junctionTurn(lineActions, true));   // TURN_PIVOT_MS
             } else if (gamepad1.justPressed(BTN_DPAD_RIGHT)) {
                 lastStep = "right";
-                runAction(lineActions.right());
+                runAction(junctionTurn(lineActions, false));  // TURN_PIVOT_MS
             } else if (gamepad1.justPressed(BTN_DPAD_DOWN)) {
                 lastStep = "U-turn";
                 runAction(lineActions.uTurn());

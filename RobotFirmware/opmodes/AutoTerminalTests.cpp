@@ -29,7 +29,9 @@
 //  retraceTo() uses route memory: it stops on the marked junction and checks
 //  it looks like the remembered one (else WRONG JUNCTION, not a wrong turn).
 //
-//  No arm/gripper moves yet. Test WITHOUT a CORE on P1.
+//  21 Nov: P1, D1, P2 (+ back to D1) and park ran successfully WITHOUT the
+//  mechanism. Now PICK at each Pick-Up end bar and DROP at each Drop end bar
+//  (arm + gripper, angles from the Servo Test). NOT YET RUN with COREs.
 //
 //  SPEED_SCALE: the driving speeds (follow, junction, pivot roll, leaving
 //  START, park) are multiplied by it and the SDK time limits divided by it.
@@ -62,8 +64,80 @@ HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
                          .flipped = true,  .minDrive = 32 }};
 TankDrive drive(leftMotor, rightMotor);
 
-// Arm held stowed (110). Stow it by hand before INIT so INIT doesn't move it.
-HexaServo arm{{ .signalPin = SERVO_1, .startAngle = 110.0f, .settleMs = 0 }};
+// ── Arm and gripper (angles from the Servo Test, handoff 19-20 Nov) ───────
+// Arm: higher angle = lower. Gripper: lower angle = more open.
+constexpr float ARM_STOW   = 110.0f;  // fits the START box
+constexpr float ARM_CARRY  =  85.0f;  // up, carrying
+constexpr float ARM_DOWN   = 145.0f;  // down to a CORE on the floor (21 Nov: 145 for autonomous)
+constexpr float GRIP_OPEN  =  25.0f;
+constexpr float GRIP_HOLD  = 105.0f;  // closed on a CORE (21 Nov: 105)
+constexpr float GRIP_EMPTY = 130.0f;  // fully closed, nothing in it
+constexpr float ARM_DEG_S  = 110.0f;  // arm 100-120 deg/s (not flinging the CORE)
+constexpr float GRIP_DEG_S = 300.0f;
+
+// Position at the end bar before the arm goes down. 0 = pick/drop right where
+// followToEnd() stopped. Distance from sensor bar to gripper tip is NOT
+// measured yet: if the gripper lands short of the CORE, set a few hundred ms
+// forward (+); if it lands past it, reverse (-). Uses park(ms) at parkSpeed.
+// 21 Nov, with COREs: the robot always stops a little past the end bar, so
+// the CORE is too close to the body when the arm comes down. Back up first:
+// negative = reverse, at parkSpeed (0.20), no line needed (SDK park(ms)).
+// -120 ms is an ESTIMATE (~5 cm). CORE still too close -> more negative
+// (-160); gripper now lands short of it -> less (-80).
+constexpr long PICK_NUDGE_MS = -120;
+constexpr long DROP_NUDGE_MS = 0;
+
+// A/B switch. 21 Nov, first run with the arm (no COREs): WRONG JUNCTION at
+// #22 (P2>D1), route depth 4 instead of 3 — one extra junction recorded. The
+// same route WITHOUT the arm ran clean. false = PICK/DROP are just a 0.5 s
+// pause again (arm stays stowed, gripper closed), everything else the same.
+constexpr bool USE_MECHANISM = true;
+
+// startAngle = the pose it must be in BEFORE INIT, so INIT moves nothing
+// (R8.11): arm stowed (110), gripper fully closed (130). settleMs = 0: hold.
+HexaServo arm    {{ .signalPin = SERVO_1, .startAngle = ARM_STOW,   .settleMs = 0 }};
+HexaServo gripper{{ .signalPin = SERVO_2, .startAngle = GRIP_EMPTY, .settleMs = 0 }};
+
+// Move a servo smoothly to `to`, then wait `dwellMs` more. From the NRL
+// programming guide 5.3: a servo's ramp only advances while setPosition()
+// keeps being called, so this keeps calling it every tick until it is there.
+ActionPtr moveServo(HexaServo& s, float to, unsigned long dwellMs) {
+    auto arrivedMs = std::make_shared<uint32_t>(0);
+    return sequential({
+        instant([&s, arrivedMs] {
+            s.setPosition(s.getPosition());   // restart the ramp clock, no move
+            *arrivedMs = 0;
+        }),
+        wait_until([&s, to, dwellMs, arrivedMs] {
+            if (*arrivedMs == 0) {
+                s.setPosition(to);
+                if (fabsf(s.getPosition() - to) < 0.5f) *arrivedMs = millis() | 1;
+                return false;
+            }
+            return millis() - *arrivedMs >= dwellMs;
+        }),
+    });
+}
+
+// Pick at a Pick-Up end bar: open, arm down, close on the CORE, arm up.
+ActionPtr pickCore() {
+    return sequential({
+        moveServo(gripper, GRIP_OPEN, 150),
+        moveServo(arm, ARM_DOWN, 300),
+        moveServo(gripper, GRIP_HOLD, 300),
+        moveServo(arm, ARM_CARRY, 200),
+    });
+}
+// Drop at a Drop end bar: arm down, open (CORE stays beyond the bar),
+// arm up, close the empty gripper so it can't catch anything on the way.
+ActionPtr dropCore() {
+    return sequential({
+        moveServo(arm, ARM_DOWN, 300),
+        moveServo(gripper, GRIP_OPEN, 300),
+        moveServo(arm, ARM_CARRY, 200),
+        moveServo(gripper, GRIP_EMPTY, 100),
+    });
+}
 
 HexaLineArray line{ hexaLineConfig() };
 
@@ -73,61 +147,71 @@ LineActions lineActions(drive, line, testTuning());
 
 // ── The route, one step at a time ──────────────────────────────────────────
 enum class Op : uint8_t { LEAVE_BOX, TO_JUNCTION, MARK, RETRACE, LEFT, RIGHT,
-                          UTURN, TO_END, TO_BOX, PARK_DRIVE, STOP };
+                          UTURN, TO_END, TO_END_PICK, PICK, DROP, TO_BOX, PARK_DRIVE, STOP };
 
 // Route-memory marks, one per terminal junction. Must be static/global:
 // markHere() writes them and retraceTo() reads them later, while the routine
 // runs (guide 4.3).
 int markP1 = -1;
 int markD1 = -1;
+// Set when a "back to D1" had to forget the route (see loop()): markD1 then
+// names nothing, so "P2>D1" finds D1 again by hand.
+bool d1Lost = false;
 struct Step {
     Op op;
     LineSide side;
     int count;
     const char* name;   // shown on the Hub screen
     int* mark;          // MARK / RETRACE: which junction mark
+    // RETRACE that passes P2 on its way to D1: if it stops with WRONG
+    // JUNCTION on the P2 T, do the move by hand instead (see loop()).
+    bool viaP2Fallback = false;
 };
 
 const Step STEPS[] = {
     // Robot's point of view at every junction (guide 5.2).
     { Op::LEAVE_BOX,   LineSide::ANY,   1, "leave START", nullptr }, // #0  out of the black box
-    // ── P1 (Pick-Up, outward = robot's RIGHT going north) — worked 20 Nov
+    // ── P1 (Pick-Up, outward = robot's RIGHT going north) — worked 20-21 Nov
     { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P1",      nullptr },  // #1  C1 corner (auto), stop
                                                                      //     past P1, last = -RS
     { Op::MARK,        LineSide::ANY,   1, "mark P1",    &markP1 },  // #2  remember this junction
     { Op::RIGHT,       LineSide::ANY,   1, "into P1",    nullptr },  // #3  branch is on the right
-    { Op::TO_END,      LineSide::ANY,   1, "P1 end bar", nullptr },  // #4  stops ON the bar, LR-
-    { Op::UTURN,       LineSide::ANY,   1, "P1 U-turn",  nullptr },  // #5  face back to the T
-    { Op::RETRACE,     LineSide::ANY,   1, "back to P1", &markP1 },  // #6  route memory, stops on P1
-    { Op::RIGHT,       LineSide::ANY,   1, "P1>north",   nullptr },  // #7  heading west: north is right
-    // ── D1 (Drop, inward = robot's LEFT going north) — NEW, not yet run
-    { Op::TO_JUNCTION, LineSide::LEFT,  1, "to D1",      nullptr },  // #8  next junction, stop past
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P1 end bar", nullptr },  // #4  SLOW, stops ON the bar, LR-
+    { Op::PICK,        LineSide::ANY,   1, "P1 PICK",    nullptr },  // #5  RED   (NEW)
+    { Op::UTURN,       LineSide::ANY,   1, "P1 U-turn",  nullptr },  // #6  face back to the T
+    { Op::RETRACE,     LineSide::ANY,   1, "back to P1", &markP1 },  // #7  route memory, stops on P1
+    { Op::RIGHT,       LineSide::ANY,   1, "P1>north",   nullptr },  // #8  heading west: north is right
+    // ── D1 (Drop, inward = robot's LEFT going north) — worked 21 Nov
+    { Op::TO_JUNCTION, LineSide::LEFT,  1, "to D1",      nullptr },  // #9  next junction, stop past
                                                                      //     D1, last = L-S
-    { Op::MARK,        LineSide::ANY,   1, "mark D1",    &markD1 },  // #9
-    { Op::LEFT,        LineSide::ANY,   1, "into D1",    nullptr },  // #10 branch is on the left
-    { Op::TO_END,      LineSide::ANY,   1, "D1 end bar", nullptr },  // #11 stops ON the bar, LR-
-    { Op::UTURN,       LineSide::ANY,   1, "D1 U-turn",  nullptr },  // #12
-    { Op::RETRACE,     LineSide::ANY,   1, "back to D1", &markD1 },  // #13 stops on D1
-    { Op::LEFT,        LineSide::ANY,   1, "D1>north",   nullptr },  // #14 heading east: north is left
+    { Op::MARK,        LineSide::ANY,   1, "mark D1",    &markD1 },  // #10
+    { Op::LEFT,        LineSide::ANY,   1, "into D1",    nullptr },  // #11 branch is on the left
+    { Op::TO_END,      LineSide::ANY,   1, "D1 end bar", nullptr },  // #12 stops ON the bar, LR-
+    { Op::DROP,        LineSide::ANY,   1, "D1 DROP",    nullptr },  // #13 P1's RED  (NEW)
+    { Op::UTURN,       LineSide::ANY,   1, "D1 U-turn",  nullptr },  // #14
+    { Op::RETRACE,     LineSide::ANY,   1, "back to D1", &markD1 },  // #15 stops on D1
+    { Op::LEFT,        LineSide::ANY,   1, "D1>north",   nullptr },  // #16 heading east: north is left
     // ── P2 (Pick-Up, robot's RIGHT going north), then back to D1 to drop
-    //    — NEW, not yet run. The guide's cargo example (5.3) also comes back
+    //    — worked 21 Nov. The guide's cargo example (5.3) also comes back
     //    to one junction twice with one mark, turning off the route between.
-    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P2",      nullptr },  // #15 next right junction,
+    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P2",      nullptr },  // #17 next right junction,
                                                                      //     last = -RS
-    { Op::RIGHT,       LineSide::ANY,   1, "into P2",    nullptr },  // #16
-    { Op::TO_END,      LineSide::ANY,   1, "P2 end bar", nullptr },  // #17 stops ON the bar, LR-
-    { Op::UTURN,       LineSide::ANY,   1, "P2 U-turn",  nullptr },  // #18
-    { Op::RETRACE,     LineSide::ANY,   1, "P2>D1",      &markD1 },  // #19 turns south at P2 by
+    { Op::RIGHT,       LineSide::ANY,   1, "into P2",    nullptr },  // #18
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P2 end bar", nullptr },  // #19 SLOW, stops ON the bar, LR-
+    { Op::PICK,        LineSide::ANY,   1, "P2 PICK",    nullptr },  // #20 RED   (NEW)
+    { Op::UTURN,       LineSide::ANY,   1, "P2 U-turn",  nullptr },  // #21
+    { Op::RETRACE,     LineSide::ANY,   1, "P2>D1",      &markD1, true }, // #22 turns south at P2 by
                                                                      //     itself, stops on D1
-    { Op::RIGHT,       LineSide::ANY,   1, "into D1 #2", nullptr },  // #20 heading south: D1 on right
-    { Op::TO_END,      LineSide::ANY,   1, "D1 end #2",  nullptr },  // #21 drop the P2 CORE here
-    { Op::UTURN,       LineSide::ANY,   1, "D1 U-turn2", nullptr },  // #22
-    { Op::RETRACE,     LineSide::ANY,   1, "back D1 #2", &markD1 },  // #23 stops on D1
-    { Op::LEFT,        LineSide::ANY,   1, "D1>north 2", nullptr },  // #24 heading east: north is left
+    { Op::RIGHT,       LineSide::ANY,   1, "into D1 #2", nullptr },  // #23 heading south: D1 on right
+    { Op::TO_END,      LineSide::ANY,   1, "D1 end #2",  nullptr },  // #24
+    { Op::DROP,        LineSide::ANY,   1, "D1 DROP 2",  nullptr },  // #25 P2's RED  (NEW)
+    { Op::UTURN,       LineSide::ANY,   1, "D1 U-turn2", nullptr },  // #26
+    { Op::RETRACE,     LineSide::ANY,   1, "back D1 #2", &markD1 },  // #27 stops on D1
+    { Op::LEFT,        LineSide::ANY,   1, "D1>north 2", nullptr },  // #28 heading east: north is left
     // ── Park
-    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #25 passes P2, rest of loop
-    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #26
-    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #27
+    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #29 passes P2, rest of loop
+    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #30
+    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #31
 };
 constexpr int N_STEPS = sizeof(STEPS) / sizeof(STEPS[0]);
 
@@ -141,11 +225,33 @@ ActionPtr makeAction(const Step& s, int count) {
         case Op::LEAVE_BOX:   return lineActions.leaveBox();
         case Op::TO_JUNCTION: return lineActions.followToJunction(s.side, count);
         case Op::MARK:        return lineActions.markHere(s.mark);
-        case Op::RETRACE:     return lineActions.retraceTo(s.mark);
-        case Op::LEFT:        return lineActions.left();
-        case Op::RIGHT:       return lineActions.right();
+        case Op::RETRACE:
+            if (s.viaP2Fallback && d1Lost) {
+                // The route was forgotten on the D1 T (markD1 = 0 = that
+                // spot). retraceTo(0) leaves the P2 T toward it, i.e. turns
+                // south and stops just after (seen on Line Bench, M0). Then
+                // follow to D1 (branch on the right going south) and mark it.
+                d1Lost = false;
+                return lineActions.auto_()
+                    .retraceTo(s.mark)
+                    .followToJunction(LineSide::RIGHT, 1)
+                    .markHere(s.mark)
+                    .build();
+            }
+            return lineActions.retraceTo(s.mark);
+        case Op::LEFT:        return junctionTurn(lineActions, true);   // longer pivot roll
+        case Op::RIGHT:       return junctionTurn(lineActions, false);  // (GlitchTuning.h)
         case Op::UTURN:       return lineActions.uTurn();
         case Op::TO_END:      return lineActions.followToEnd();
+        case Op::TO_END_PICK: return slowFollowToEnd(lineActions);   // GlitchTuning.h
+        case Op::PICK:
+            if (!USE_MECHANISM) return sleep_ms(500);
+            if (PICK_NUDGE_MS == 0) return pickCore();
+            return sequential({ lineActions.park(PICK_NUDGE_MS), pickCore() });
+        case Op::DROP:
+            if (!USE_MECHANISM) return sleep_ms(500);
+            if (DROP_NUDGE_MS == 0) return dropCore();
+            return sequential({ lineActions.park(DROP_NUDGE_MS), dropCore() });
         case Op::TO_BOX:      return lineActions.followToBox();
         case Op::PARK_DRIVE:  return lineActions.park(PARK_MS);
         case Op::STOP:        return lineActions.stop();
@@ -158,10 +264,14 @@ ActionPtr makeAction(const Step& s, int count) {
 class AutoTerminalTests : public NRLOpMode {
 public:
     void init() override {
-        // Nothing here moves: motors begin stopped, arm holds its stowed pose.
+        // Nothing here moves: motors begin stopped, arm and gripper hold the
+        // pose they were put in (arm stowed 110, gripper closed 130).
         leftMotor.begin();
         rightMotor.begin();
+        arm.setRampRate(ARM_DEG_S);       // before begin(): ramp from the start
+        gripper.setRampRate(GRIP_DEG_S);
         arm.begin();
+        gripper.begin();
         line.begin();
     }
 
@@ -175,6 +285,10 @@ public:
         markD1 = -1;
         recoveries = 0;
         backwardsFixes = 0;
+        wrongJunctionFixes = 0;
+        lateFixes = 0;
+        phantomStops = 0;
+        d1Lost = false;
         travelHeading = -999.0f;
         headingAtFault = -999.0f;
         faultLog = "none";
@@ -224,9 +338,64 @@ public:
                     } else {
                         beginStep(cur + 1);   // a turn timed out but found the line
                     }
+                } else if (STEPS[cur].op == Op::RETRACE && !STEPS[cur].viaP2Fallback
+                           && !(lineActions.lastJunction().left && lineActions.lastJunction().right)) {
+                    // 21 Nov, D1: right after the U-turn a fake junction (-RS)
+                    // was taken for the D1 T, retrace stopped there "done",
+                    // and the turn onto the main line failed (NO BRANCH).
+                    // From inside a terminal the real T is always LR-. Not
+                    // LR- = still inside the terminal: forget the route (as
+                    // the T fallback does) and follow on to the real T.
+                    if (phantomStops < MAX_PHANTOM_STOPS) {
+                        phantomStops++;
+                        lineActions.clearRoute();
+                        if (STEPS[cur].mark) *STEPS[cur].mark = 0;
+                        if (STEPS[cur].mark == &markD1) d1Lost = true;
+                        runAction(lineActions.followToJunction(LineSide::ANY, 1));
+                        // stays on this step: checked again when it stops
+                    } else {
+                        mode = Mode::FAILED;
+                        failStepMs = millis() - stepStartMs;
+                        drive.stop();
+                    }
                 } else {
                     beginStep(cur + 1);
                 }
+            } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].viaP2Fallback
+                       && wrongJunctionFixes == 0) {
+                // 21 Nov (twice, with and without the arm): "P2>D1" stopped
+                // with WRONG JUNCTION on the P2 T, robot facing west. The T was
+                // misread (-RS instead of LR-): it arrived at an angle after
+                // the U-turn. We know where it is, so do the move by hand:
+                // forget the misread route, turn LEFT (= south), follow to
+                // D1 (first junction, branch on the right going south), and
+                // mark D1 again for the retraces that follow. Then carry on
+                // with the next step ("into D1 #2") as normal.
+                wrongJunctionFixes++;
+                lineActions.clearFault();
+                lineActions.clearRoute();
+                runAction(lineActions.auto_()
+                    .then(junctionTurn(lineActions, true))   // same 100 ms roll as every left/right
+                    .followToJunction(LineSide::RIGHT, 1)
+                    .markHere(STEPS[cur].mark)
+                    .build());
+            } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].op == Op::RETRACE
+                       && !STEPS[cur].viaP2Fallback && lateFixes < 2
+                       && lineActions.lastJunction().left
+                       && lineActions.lastJunction().right
+                       && !lineActions.lastJunction().straight) {
+                // 21 Nov, "back to D1" twice: LR- d3, mask white. The robot
+                // IS on the terminal's T (LR- = main line both ways), but a
+                // phantom junction was recorded on the way in (d3, should be
+                // d2), so memory expected one more junction first. Accept
+                // the arrival: forget the route (mark -> 0) and carry on with
+                // the next step, the turn onto the main line.
+                lateFixes++;
+                lineActions.clearFault();
+                lineActions.clearRoute();
+                if (STEPS[cur].mark) *STEPS[cur].mark = 0;
+                if (STEPS[cur].mark == &markD1) d1Lost = true;
+                beginStep(cur + 1);
             } else if (f == LineFault::TURN_TIMEOUT && recoveries < MAX_RECOVERIES) {
                 // Same recovery that saved Start to Park: pivot toward where
                 // the line was last seen, then carry on.
@@ -237,12 +406,13 @@ public:
                 runAction(lineActions.searchLine());
             } else {
                 mode = Mode::FAILED;
+                failStepMs = millis() - stepStartMs;
                 drive.stop();
             }
         }
 
         // ── Telemetry: 8 lines max ──
-        static char stepStr[32], counts[24], maskStr[9], timeStr[16];
+        static char stepStr[32], counts[32], maskStr[9], timeStr[24];
         const char* nm = (cur >= 0 && cur < N_STEPS) ? STEPS[cur].name : "-";
         if (mode == Mode::DONE)        snprintf(stepStr, sizeof(stepStr), "PARKED");
         else if (mode == Mode::FAILED) snprintf(stepStr, sizeof(stepStr), "FAIL %s #%d", nm, cur);
@@ -250,13 +420,24 @@ public:
         else                           snprintf(stepStr, sizeof(stepStr), "%s #%d", nm, cur);
         snprintf(counts, sizeof(counts), "J%d C%d R%d B%d",
                  lineActions.junctionCount(), lineActions.cornerCount(), recoveries,
-                 backwardsFixes);   // B = recoveries that faced backwards
+                 backwardsFixes);      // B = recoveries that faced backwards
+        // Turn degrees + the fallbacks used (the count line ran off the screen):
+        //   W = P2 WRONG JUNCTION fallback
+        //   T = arrived on a T, route forgotten
+        //   P = retrace stopped on a phantom, followed on to the real T
+        static char turnStr[32];
+        snprintf(turnStr, sizeof(turnStr), "%.0f W%dT%dP%d",
+                 lineActions.lastTurnDegrees(), wrongJunctionFixes,
+                 lateFixes, phantomStops);
         uint8_t m = line.mask();
         for (int i = 0; i < 8; i++) maskStr[i] = (m & (1 << i)) ? '#' : '.';
         maskStr[8] = 0;
         float t = (mode == Mode::IDLE) ? 0.0f : (millis() - runStartMs) / 1000.0f;
         if (mode == Mode::DONE) t = (doneMs - runStartMs) / 1000.0f;
-        snprintf(timeStr, sizeof(timeStr), "%.1f s", t);
+        if (mode == Mode::FAILED)   // + how long the failed step had run
+            snprintf(timeStr, sizeof(timeStr), "%.1f s @%.1f", t, failStepMs / 1000.0f);
+        else
+            snprintf(timeStr, sizeof(timeStr), "%.1f s", t);
         // Last junction as L/R/S + route-memory depth (guide 3.3 / 5.3).
         static char lastStr[16];
         const LineJunction& j = lineActions.lastJunction();
@@ -268,7 +449,7 @@ public:
         telemetry.addData("fault", faultLog);
         telemetry.addData("count", counts);        // expect C4 R0 B0 at PARK
         telemetry.addData("mask", maskStr);        // ch0 (LEFT-most) first
-        telemetry.addData("turn deg", lineActions.lastTurnDegrees());
+        telemetry.addData("turn", turnStr);
         telemetry.addData("grid deg", lineActions.gridHeading());
         telemetry.addData("last", lastStr);        // -RS at P1, LR- on the end bar
         telemetry.addData("time", timeStr);
@@ -287,6 +468,12 @@ private:
     int stepJcStart = 0;
     int recoveries = 0;
     int backwardsFixes = 0;
+    int wrongJunctionFixes = 0;
+    int lateFixes = 0;
+    int phantomStops = 0;
+    static constexpr int MAX_PHANTOM_STOPS = 3;
+    uint32_t failStepMs = 0;
+    uint32_t stepStartMs = 0;
     float travelHeading = -999.0f;
     float headingAtFault = -999.0f;
     const char* faultLog = "none";
@@ -296,6 +483,7 @@ private:
         if (i >= N_STEPS) { mode = Mode::DONE; doneMs = millis(); drive.stop(); return; }
         cur = i;
         stepJcStart = lineActions.junctionCount();
+        stepStartMs = millis();
         runAction(makeAction(STEPS[cur], STEPS[cur].count));
     }
 };

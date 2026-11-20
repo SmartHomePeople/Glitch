@@ -38,8 +38,8 @@ constexpr float ARM_MIN_DEG =  85.0f;   // arm up (carry)
 constexpr float ARM_MAX_DEG = 148.0f;   // arm down for picking up a CORE (was 140 = floor level). If it presses on the floor or the servo strains, lower this in small steps
 constexpr float ARM_STEP    =   1.0f;   // degrees per 10 ms tick at full stick
 
-constexpr float GRIP_OPEN   =   5.0f;   // open: the gripper STARTS here
-constexpr float GRIP_CORE   =  75.0f;   // closed on a CORE: tighter hold (was 70, originally 65). Fully closed with nothing in it is 85, so keep this below 85
+constexpr float GRIP_OPEN   =  25.0f;   // fully open (re-measured 21 Nov): the gripper STARTS here
+constexpr float GRIP_CORE   = 110.0f;   // closed on a CORE (re-measured 21 Nov). Fully closed with nothing in it is 130, so keep this below 130
 constexpr float GRIP_DEG_S  = 300.0f;   // closing and opening speed in degrees per second (was 150)
 constexpr float ARM_DEG_S   = 120.0f;
 
