@@ -147,16 +147,24 @@ LineActions lineActions(drive, line, testTuning());
 
 // ── The route, one step at a time ──────────────────────────────────────────
 enum class Op : uint8_t { LEAVE_BOX, TO_JUNCTION, MARK, RETRACE, LEFT, RIGHT,
-                          UTURN, TO_END, TO_END_PICK, PICK, DROP, TO_BOX, PARK_DRIVE, STOP };
+                          UTURN, TO_END, TO_END_PICK, PAST_CORNER, PICK, DROP, TO_BOX, PARK_DRIVE, STOP };
 
 // Route-memory marks, one per terminal junction. Must be static/global:
 // markHere() writes them and retraceTo() reads them later, while the routine
 // runs (guide 4.3).
 int markP1 = -1;
 int markD1 = -1;
-// Set when a "back to D1" had to forget the route (see loop()): markD1 then
-// names nothing, so "P2>D1" finds D1 again by hand.
+int markP3 = -1;
+int markD2 = -1;
+// Set when a "back to D1/D2" had to forget the route (see loop()): that mark
+// then names nothing, so "P2>D1" / "P4>D2" find the Drop T again by hand.
 bool d1Lost = false;
+bool d2Lost = false;
+bool* lostFlag(const int* mark) {
+    if (mark == &markD1) return &d1Lost;
+    if (mark == &markD2) return &d2Lost;
+    return nullptr;
+}
 struct Step {
     Op op;
     LineSide side;
@@ -208,10 +216,46 @@ const Step STEPS[] = {
     { Op::UTURN,       LineSide::ANY,   1, "D1 U-turn2", nullptr },  // #26
     { Op::RETRACE,     LineSide::ANY,   1, "back D1 #2", &markD1 },  // #27 stops on D1
     { Op::LEFT,        LineSide::ANY,   1, "D1>north 2", nullptr },  // #28 heading east: north is left
+    // ── Top side, heading WEST after C2: Pick-Ups are on the robot's RIGHT
+    //    (outward = north), the Drop on its LEFT (inward = south). Same
+    //    pattern as the right side. NEW 21 Nov, NOT YET RUN on the top side.
+    // 21 Nov: followToJunction(RIGHT, 2) stopped at P2 (one extra right
+    // junction counted after D1). So no counting past P2: follow, passing
+    // every junction, until the C2 corner is turned, then the first right.
+    { Op::PAST_CORNER, LineSide::ANY,   1, "past P2, C2", nullptr }, // #29 passes P2, turns C2 (auto)
+    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P3",      nullptr },  // #30 first right after C2
+    { Op::MARK,        LineSide::ANY,   1, "mark P3",    &markP3 },  // #31
+    { Op::RIGHT,       LineSide::ANY,   1, "into P3",    nullptr },  // #32
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P3 end bar", nullptr },  // #33 SLOW
+    { Op::PICK,        LineSide::ANY,   1, "P3 PICK",    nullptr },  // #34 GOLD
+    { Op::UTURN,       LineSide::ANY,   1, "P3 U-turn",  nullptr },  // #35
+    { Op::RETRACE,     LineSide::ANY,   1, "back to P3", &markP3 },  // #36 stops on P3
+    { Op::RIGHT,       LineSide::ANY,   1, "P3>west",    nullptr },  // #37 heading south: west is right
+    { Op::TO_JUNCTION, LineSide::LEFT,  1, "to D2",      nullptr },  // #38
+    { Op::MARK,        LineSide::ANY,   1, "mark D2",    &markD2 },  // #39
+    { Op::LEFT,        LineSide::ANY,   1, "into D2",    nullptr },  // #40
+    { Op::TO_END,      LineSide::ANY,   1, "D2 end bar", nullptr },  // #41
+    { Op::DROP,        LineSide::ANY,   1, "D2 DROP",    nullptr },  // #42 P3's GOLD
+    { Op::UTURN,       LineSide::ANY,   1, "D2 U-turn",  nullptr },  // #43
+    { Op::RETRACE,     LineSide::ANY,   1, "back to D2", &markD2 },  // #44 stops on D2
+    { Op::LEFT,        LineSide::ANY,   1, "D2>west",    nullptr },  // #45 heading north: west is left
+    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P4",      nullptr },  // #46
+    { Op::RIGHT,       LineSide::ANY,   1, "into P4",    nullptr },  // #47
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P4 end bar", nullptr },  // #48 SLOW
+    { Op::PICK,        LineSide::ANY,   1, "P4 PICK",    nullptr },  // #49 GOLD
+    { Op::UTURN,       LineSide::ANY,   1, "P4 U-turn",  nullptr },  // #50
+    { Op::RETRACE,     LineSide::ANY,   1, "P4>D2",      &markD2, true }, // #51 turns east at P4
+                                                                     //     by itself, stops on D2
+    { Op::RIGHT,       LineSide::ANY,   1, "into D2 #2", nullptr },  // #52 heading east: D2 on right
+    { Op::TO_END,      LineSide::ANY,   1, "D2 end #2",  nullptr },  // #53
+    { Op::DROP,        LineSide::ANY,   1, "D2 DROP 2",  nullptr },  // #54 P4's GOLD
+    { Op::UTURN,       LineSide::ANY,   1, "D2 U-turn2", nullptr },  // #55
+    { Op::RETRACE,     LineSide::ANY,   1, "back D2 #2", &markD2 },  // #56 stops on D2
+    { Op::LEFT,        LineSide::ANY,   1, "D2>west 2",  nullptr },  // #57 heading north: west is left
     // ── Park
-    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #29 passes P2, rest of loop
-    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #30
-    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #31
+    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #58 passes P4, C3, left side, C4
+    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #59
+    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #60
 };
 constexpr int N_STEPS = sizeof(STEPS) / sizeof(STEPS[0]);
 
@@ -220,18 +264,43 @@ bool isFollow(Op op) {
     return op == Op::TO_JUNCTION || op == Op::RETRACE || op == Op::TO_BOX;
 }
 
+// Follow (passing junctions; corners turn by themselves) until one more corner
+// has been turned: a corner counted AND the heading ~90 deg from where the step
+// started (so the turn is finished). Relative heading, so a grid reset by a
+// fallback (clearRoute) doesn't matter. Not an isFollow() step: if the corner
+// turn times out, the search recovery puts the robot on the new line and the
+// routine goes on with the next step.
+int   cornerStart   = 0;
+float headingStart  = -999.0f;
+ActionPtr pastCorner() {
+    return sequential({
+        instant([] {
+            cornerStart  = lineActions.cornerCount();
+            headingStart = lineActions.gridHeading();
+        }),
+        lineActions.followUntil([] {
+            if (lineActions.cornerCount() <= cornerStart) return false;
+            // Turn finished: line centred under the bar, not mid-spin.
+            if (!line.onLine() || abs(line.error()) > 500) return false;
+            float h = lineActions.gridHeading();
+            if (h < -900.0f || headingStart < -900.0f) return true;   // heading unknown
+            return fabsf(fabsf(angleDiff(h, headingStart)) - 90.0f) < 20.0f;
+        }),
+    });
+}
+
 ActionPtr makeAction(const Step& s, int count) {
     switch (s.op) {
         case Op::LEAVE_BOX:   return lineActions.leaveBox();
         case Op::TO_JUNCTION: return lineActions.followToJunction(s.side, count);
         case Op::MARK:        return lineActions.markHere(s.mark);
         case Op::RETRACE:
-            if (s.viaP2Fallback && d1Lost) {
+            if (s.viaP2Fallback && lostFlag(s.mark) && *lostFlag(s.mark)) {
                 // The route was forgotten on the D1 T (markD1 = 0 = that
                 // spot). retraceTo(0) leaves the P2 T toward it, i.e. turns
                 // south and stops just after (seen on Line Bench, M0). Then
                 // follow to D1 (branch on the right going south) and mark it.
-                d1Lost = false;
+                *lostFlag(s.mark) = false;
                 return lineActions.auto_()
                     .retraceTo(s.mark)
                     .followToJunction(LineSide::RIGHT, 1)
@@ -244,6 +313,7 @@ ActionPtr makeAction(const Step& s, int count) {
         case Op::UTURN:       return lineActions.uTurn();
         case Op::TO_END:      return lineActions.followToEnd();
         case Op::TO_END_PICK: return slowFollowToEnd(lineActions);   // GlitchTuning.h
+        case Op::PAST_CORNER: return pastCorner();
         case Op::PICK:
             if (!USE_MECHANISM) return sleep_ms(500);
             if (PICK_NUDGE_MS == 0) return pickCore();
@@ -289,6 +359,7 @@ public:
         lateFixes = 0;
         phantomStops = 0;
         d1Lost = false;
+        d2Lost = false;
         travelHeading = -999.0f;
         headingAtFault = -999.0f;
         faultLog = "none";
@@ -350,7 +421,7 @@ public:
                         phantomStops++;
                         lineActions.clearRoute();
                         if (STEPS[cur].mark) *STEPS[cur].mark = 0;
-                        if (STEPS[cur].mark == &markD1) d1Lost = true;
+                        if (bool* lf = lostFlag(STEPS[cur].mark)) *lf = true;
                         runAction(lineActions.followToJunction(LineSide::ANY, 1));
                         // stays on this step: checked again when it stops
                     } else {
@@ -362,7 +433,7 @@ public:
                     beginStep(cur + 1);
                 }
             } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].viaP2Fallback
-                       && wrongJunctionFixes == 0) {
+                       && wrongJunctionFixes < 2) {   // once for P2>D1, once for P4>D2
                 // 21 Nov (twice, with and without the arm): "P2>D1" stopped
                 // with WRONG JUNCTION on the P2 T, robot facing west. The T was
                 // misread (-RS instead of LR-): it arrived at an angle after
@@ -380,7 +451,7 @@ public:
                     .markHere(STEPS[cur].mark)
                     .build());
             } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].op == Op::RETRACE
-                       && !STEPS[cur].viaP2Fallback && lateFixes < 2
+                       && !STEPS[cur].viaP2Fallback && lateFixes < 3   // 6 terminal returns now
                        && lineActions.lastJunction().left
                        && lineActions.lastJunction().right
                        && !lineActions.lastJunction().straight) {
@@ -394,7 +465,7 @@ public:
                 lineActions.clearFault();
                 lineActions.clearRoute();
                 if (STEPS[cur].mark) *STEPS[cur].mark = 0;
-                if (STEPS[cur].mark == &markD1) d1Lost = true;
+                if (bool* lf = lostFlag(STEPS[cur].mark)) *lf = true;
                 beginStep(cur + 1);
             } else if (f == LineFault::TURN_TIMEOUT && recoveries < MAX_RECOVERIES) {
                 // Same recovery that saved Start to Park: pivot toward where
