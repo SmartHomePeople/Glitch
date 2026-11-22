@@ -48,10 +48,10 @@ static HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
 static TankDrive drive(leftMotor, rightMotor);
 
 // Arm held in the stowed pose so it can't sag in front of the sensor bar.
-// startAngle = stowed (110) and settleMs = 0: begin() commands the pose the
+// startAngle = stowed (60 = full up, re-measured 21 Nov) and settleMs = 0: begin() commands the pose the
 // arm is already in, so INIT does not move it (R8.11) as long as the arm is
 // stowed by hand before INIT. The gripper is not touched in this OpMode.
-static HexaServo arm{{ .signalPin = SERVO_1, .startAngle = 110.0f, .settleMs = 0 }};
+static HexaServo arm{{ .signalPin = SERVO_1, .startAngle = 60.0f, .settleMs = 0 }};
 
 static HexaLineArray line{ hexaLineConfig() };
 

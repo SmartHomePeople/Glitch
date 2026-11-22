@@ -45,7 +45,7 @@ namespace {   // file-local: other OpModes have their own helpers
 
 using namespace glitch;
 
-constexpr int MAX_RECOVERIES = 4;
+constexpr int MAX_RECOVERIES = 5;   // was 4 before the left side (C3, C4 added)
 // After a recovery, facing within this many degrees of BACK the way the robot
 // was travelling = it caught the old line: U-turn and try again.
 constexpr float BACKWARDS_DEG = 50.0f;
@@ -66,12 +66,12 @@ TankDrive drive(leftMotor, rightMotor);
 
 // ── Arm and gripper (angles from the Servo Test, handoff 19-20 Nov) ───────
 // Arm: higher angle = lower. Gripper: lower angle = more open.
-constexpr float ARM_STOW   = 110.0f;  // fits the START box
-constexpr float ARM_CARRY  =  85.0f;  // up, carrying
-constexpr float ARM_DOWN   = 145.0f;  // down to a CORE on the floor (21 Nov: 145 for autonomous)
-constexpr float GRIP_OPEN  =  25.0f;
-constexpr float GRIP_HOLD  = 105.0f;  // closed on a CORE (21 Nov: 105)
-constexpr float GRIP_EMPTY = 130.0f;  // fully closed, nothing in it
+constexpr float ARM_STOW   =  60.0f;  // start pose = full up (re-measured 21 Nov, same as Basic). Must fit the START box
+constexpr float ARM_CARRY  =  60.0f;  // full up, carrying (re-measured 21 Nov)
+constexpr float ARM_DOWN   = 120.0f;  // full down to a CORE on the floor (re-measured 21 Nov)
+constexpr float GRIP_OPEN  =   5.0f;  // fully open (re-measured 21 Nov)
+constexpr float GRIP_HOLD  =  75.0f;  // holding a CORE (re-measured 21 Nov)
+constexpr float GRIP_EMPTY =  85.0f;  // fully closed, nothing in it (re-measured 21 Nov)
 constexpr float ARM_DEG_S  = 110.0f;  // arm 100-120 deg/s (not flinging the CORE)
 constexpr float GRIP_DEG_S = 300.0f;
 
@@ -84,6 +84,11 @@ constexpr float GRIP_DEG_S = 300.0f;
 // negative = reverse, at parkSpeed (0.20), no line needed (SDK park(ms)).
 // -120 ms is an ESTIMATE (~5 cm). CORE still too close -> more negative
 // (-160); gripper now lands short of it -> less (-80).
+// Measured at the event (21 Nov): end bar 25 mm thick; gap from the end bar
+// to the near edge of the CORE about 1 inch (25 mm). So the CORE starts about
+// 50 mm past the near edge of the bar, and about 25 mm past its far edge.
+// Not yet used to change the value: that also needs the distance from the
+// sensor bar to the gripper jaws (arm down) and the real reverse speed.
 constexpr long PICK_NUDGE_MS = -120;
 constexpr long DROP_NUDGE_MS = 0;
 
@@ -94,7 +99,7 @@ constexpr long DROP_NUDGE_MS = 0;
 constexpr bool USE_MECHANISM = true;
 
 // startAngle = the pose it must be in BEFORE INIT, so INIT moves nothing
-// (R8.11): arm stowed (110), gripper fully closed (130). settleMs = 0: hold.
+// (R8.11): arm stowed (60), gripper fully closed (85). settleMs = 0: hold.
 HexaServo arm    {{ .signalPin = SERVO_1, .startAngle = ARM_STOW,   .settleMs = 0 }};
 HexaServo gripper{{ .signalPin = SERVO_2, .startAngle = GRIP_EMPTY, .settleMs = 0 }};
 
@@ -156,13 +161,17 @@ int markP1 = -1;
 int markD1 = -1;
 int markP3 = -1;
 int markD2 = -1;
-// Set when a "back to D1/D2" had to forget the route (see loop()): that mark
-// then names nothing, so "P2>D1" / "P4>D2" find the Drop T again by hand.
+int markP5 = -1;
+int markD3 = -1;
+// Set when a "back to D1/D2/D3" had to forget the route (see loop()): that mark
+// then names nothing, so "P2>D1" / "P4>D2" / "P6>D3" find the Drop T again by hand.
 bool d1Lost = false;
 bool d2Lost = false;
+bool d3Lost = false;
 bool* lostFlag(const int* mark) {
     if (mark == &markD1) return &d1Lost;
     if (mark == &markD2) return &d2Lost;
+    if (mark == &markD3) return &d3Lost;
     return nullptr;
 }
 struct Step {
@@ -252,10 +261,43 @@ const Step STEPS[] = {
     { Op::UTURN,       LineSide::ANY,   1, "D2 U-turn2", nullptr },  // #55
     { Op::RETRACE,     LineSide::ANY,   1, "back D2 #2", &markD2 },  // #56 stops on D2
     { Op::LEFT,        LineSide::ANY,   1, "D2>west 2",  nullptr },  // #57 heading north: west is left
+    // ── Left side, heading SOUTH after C3: Pick-Ups on the robot's RIGHT
+    //    (outward = west), the Drop on its LEFT (inward = east). Copy of the
+    //    top side (#29-#57), one side further round. NEW 21 Nov, NOT YET RUN.
+    { Op::PAST_CORNER, LineSide::ANY,   1, "past P4, C3", nullptr }, // #58 passes P4, turns C3 (auto)
+    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P5",      nullptr },  // #59 first right after C3
+    { Op::MARK,        LineSide::ANY,   1, "mark P5",    &markP5 },  // #60
+    { Op::RIGHT,       LineSide::ANY,   1, "into P5",    nullptr },  // #61
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P5 end bar", nullptr },  // #62 SLOW
+    { Op::PICK,        LineSide::ANY,   1, "P5 PICK",    nullptr },  // #63
+    { Op::UTURN,       LineSide::ANY,   1, "P5 U-turn",  nullptr },  // #64
+    { Op::RETRACE,     LineSide::ANY,   1, "back to P5", &markP5 },  // #65 stops on P5
+    { Op::RIGHT,       LineSide::ANY,   1, "P5>south",   nullptr },  // #66 heading east: south is right
+    { Op::TO_JUNCTION, LineSide::LEFT,  1, "to D3",      nullptr },  // #67
+    { Op::MARK,        LineSide::ANY,   1, "mark D3",    &markD3 },  // #68
+    { Op::LEFT,        LineSide::ANY,   1, "into D3",    nullptr },  // #69
+    { Op::TO_END,      LineSide::ANY,   1, "D3 end bar", nullptr },  // #70
+    { Op::DROP,        LineSide::ANY,   1, "D3 DROP",    nullptr },  // #71 P5's CORE
+    { Op::UTURN,       LineSide::ANY,   1, "D3 U-turn",  nullptr },  // #72
+    { Op::RETRACE,     LineSide::ANY,   1, "back to D3", &markD3 },  // #73 stops on D3
+    { Op::LEFT,        LineSide::ANY,   1, "D3>south",   nullptr },  // #74 heading west: south is left
+    { Op::TO_JUNCTION, LineSide::RIGHT, 1, "to P6",      nullptr },  // #75
+    { Op::RIGHT,       LineSide::ANY,   1, "into P6",    nullptr },  // #76
+    { Op::TO_END_PICK, LineSide::ANY,   1, "P6 end bar", nullptr },  // #77 SLOW
+    { Op::PICK,        LineSide::ANY,   1, "P6 PICK",    nullptr },  // #78
+    { Op::UTURN,       LineSide::ANY,   1, "P6 U-turn",  nullptr },  // #79
+    { Op::RETRACE,     LineSide::ANY,   1, "P6>D3",      &markD3, true }, // #80 turns north at P6
+                                                                     //     by itself, stops on D3
+    { Op::RIGHT,       LineSide::ANY,   1, "into D3 #2", nullptr },  // #81 heading north: D3 on right
+    { Op::TO_END,      LineSide::ANY,   1, "D3 end #2",  nullptr },  // #82
+    { Op::DROP,        LineSide::ANY,   1, "D3 DROP 2",  nullptr },  // #83 P6's CORE
+    { Op::UTURN,       LineSide::ANY,   1, "D3 U-turn2", nullptr },  // #84
+    { Op::RETRACE,     LineSide::ANY,   1, "back D3 #2", &markD3 },  // #85 stops on D3
+    { Op::LEFT,        LineSide::ANY,   1, "D3>south 2", nullptr },  // #86 heading west: south is left
     // ── Park
-    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #58 passes P4, C3, left side, C4
-    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #59
-    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #60
+    { Op::TO_BOX,      LineSide::ANY,   1, "to PARK",    nullptr },  // #87 passes P6, C4
+    { Op::PARK_DRIVE,  LineSide::ANY,   1, "park",       nullptr },  // #88
+    { Op::STOP,        LineSide::ANY,   1, "stop",       nullptr },  // #89
 };
 constexpr int N_STEPS = sizeof(STEPS) / sizeof(STEPS[0]);
 
@@ -353,6 +395,10 @@ public:
         lineActions.clearRoute();
         markP1 = -1;
         markD1 = -1;
+        markP3 = -1;
+        markD2 = -1;
+        markP5 = -1;
+        markD3 = -1;
         recoveries = 0;
         backwardsFixes = 0;
         wrongJunctionFixes = 0;
@@ -360,6 +406,7 @@ public:
         phantomStops = 0;
         d1Lost = false;
         d2Lost = false;
+        d3Lost = false;
         travelHeading = -999.0f;
         headingAtFault = -999.0f;
         faultLog = "none";
@@ -433,7 +480,7 @@ public:
                     beginStep(cur + 1);
                 }
             } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].viaP2Fallback
-                       && wrongJunctionFixes < 2) {   // once for P2>D1, once for P4>D2
+                       && wrongJunctionFixes < 3) {   // once each for P2>D1, P4>D2, P6>D3
                 // 21 Nov (twice, with and without the arm): "P2>D1" stopped
                 // with WRONG JUNCTION on the P2 T, robot facing west. The T was
                 // misread (-RS instead of LR-): it arrived at an angle after
@@ -451,7 +498,7 @@ public:
                     .markHere(STEPS[cur].mark)
                     .build());
             } else if (f == LineFault::WRONG_JUNCTION && STEPS[cur].op == Op::RETRACE
-                       && !STEPS[cur].viaP2Fallback && lateFixes < 3   // 6 terminal returns now
+                       && !STEPS[cur].viaP2Fallback && lateFixes < 4   // 9 terminal returns now
                        && lineActions.lastJunction().left
                        && lineActions.lastJunction().right
                        && !lineActions.lastJunction().straight) {
@@ -542,7 +589,7 @@ private:
     int wrongJunctionFixes = 0;
     int lateFixes = 0;
     int phantomStops = 0;
-    static constexpr int MAX_PHANTOM_STOPS = 3;
+    static constexpr int MAX_PHANTOM_STOPS = 4;   // was 3 before the left side
     uint32_t failStepMs = 0;
     uint32_t stepStartMs = 0;
     float travelHeading = -999.0f;

@@ -41,9 +41,9 @@ HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
                          .flipped = true,  .minDrive = 32 }};
 TankDrive drive(leftMotor, rightMotor);
 
-// Arm held stowed (110) so it can't hang in front of the sensor bar.
+// Arm held stowed (60 = full up, re-measured 21 Nov) so it can't hang in front of the sensor bar.
 // Stow it by hand before INIT so INIT doesn't move it.
-HexaServo arm{{ .signalPin = SERVO_1, .startAngle = 110.0f, .settleMs = 0 }};
+HexaServo arm{{ .signalPin = SERVO_1, .startAngle = 60.0f, .settleMs = 0 }};
 
 HexaLineArray line{ hexaLineConfig() };
 LineActions lineActions(drive, line, testTuning());

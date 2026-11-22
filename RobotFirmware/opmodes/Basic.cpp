@@ -10,6 +10,7 @@
 //    LB ................... toggle EXTREME PRECISION mode
 //    RB ................... toggle the gripper open / closed on a CORE
 //    D-pad UP ............. EMERGENCY STOP on / off (press again to release, see below)
+//    D-pad DOWN ........... toggle the payload servo: ONBOARD (170) <-> RELEASED (110)
 //    LT toggle ............ engine exit / stop (handled by the engine, not remapped here)
 //
 //  Drive modes (A and LB are mutually exclusive; press again to go back to NORMAL)
@@ -33,20 +34,28 @@ static TankDrive drive(leftMotor, rightMotor);
 // ---------------------------------------------------------------------
 //  Arm and gripper angles (measured with SERVO TEST; a LOWER gripper angle is open)
 // ---------------------------------------------------------------------
-constexpr float ARM_START   = 110.0f;   // stowed pose, robot fits the start box
-constexpr float ARM_MIN_DEG =  85.0f;   // arm up (carry)
-constexpr float ARM_MAX_DEG = 148.0f;   // arm down for picking up a CORE (was 140 = floor level). If it presses on the floor or the servo strains, lower this in small steps
+constexpr float ARM_START   =  60.0f;   // starts FULL UP (21 Nov re-measure). Change this if the stowed pose for the start box is different
+constexpr float ARM_MIN_DEG =  60.0f;   // arm full up (re-measured 21 Nov)
+constexpr float ARM_MAX_DEG = 120.0f;   // arm full down (re-measured 21 Nov)
 constexpr float ARM_STEP    =   1.0f;   // degrees per 10 ms tick at full stick
 
-constexpr float GRIP_OPEN   =  25.0f;   // fully open (re-measured 21 Nov): the gripper STARTS here
-constexpr float GRIP_CORE   = 110.0f;   // closed on a CORE (re-measured 21 Nov). Fully closed with nothing in it is 130, so keep this below 130
+constexpr float GRIP_OPEN   =  35.0f;   // open for teleop (21 Nov: 35; fully open is 5): the gripper STARTS here
+constexpr float GRIP_CORE   =  75.0f;   // holding a CORE (re-measured 21 Nov). Fully closed with nothing in it is 85, so keep this below 85
 constexpr float GRIP_DEG_S  = 300.0f;   // closing and opening speed in degrees per second (was 150)
 constexpr float ARM_DEG_S   = 120.0f;
+
+// Payload servo (holds the payload). D-pad DOWN toggles between these two angles.
+// PAYLOAD_PIN: SERVO_3 is assumed. If the payload servo is plugged into another port, change it here.
+constexpr int   PAYLOAD_PIN      = SERVO_3;
+constexpr float PAYLOAD_ONBOARD  = 170.0f;  // payload held on the robot: the servo STARTS here
+constexpr float PAYLOAD_RELEASED = 110.0f;  // payload released
+constexpr float PAYLOAD_DEG_S    = 300.0f;  // turning speed in degrees per second
 
 // settleMs = 0: the servos HOLD their angle. The gripper starts open and the arm starts
 // stowed, so INIT does not sweep anything (R8.11). No setPosition() calls are needed in init().
 static HexaServo arm{{ .signalPin = SERVO_1, .startAngle = ARM_START, .settleMs = 0 }};
 static HexaServo gripper{{ .signalPin = SERVO_2, .startAngle = GRIP_OPEN, .settleMs = 0 }};
+static HexaServo payload{{ .signalPin = PAYLOAD_PIN, .startAngle = PAYLOAD_ONBOARD, .settleMs = 0 }};
 
 // ---------------------------------------------------------------------
 //  Drive modes
@@ -86,8 +95,10 @@ public:
         rightMotor.begin();
         arm.setRampRate(ARM_DEG_S);
         gripper.setRampRate(GRIP_DEG_S);
+        payload.setRampRate(PAYLOAD_DEG_S);
         arm.begin();
         gripper.begin();
+        payload.begin();
         applyMode(MODE_NORMAL);
     }
 
@@ -95,6 +106,7 @@ public:
     {
         estop       = false;
         gripClosed  = false;      // the gripper starts OPEN
+        payloadOut  = false;      // the payload starts ONBOARD
         armAngle    = ARM_START;
         applyMode(MODE_NORMAL);
     }
@@ -132,6 +144,10 @@ public:
         if (gamepad1.justPressed(BTN_RB)) gripClosed = !gripClosed;
         gripper.setPosition(gripClosed ? GRIP_CORE : GRIP_OPEN);
 
+        // Payload: D-pad DOWN toggles between ONBOARD and RELEASED.
+        if (gamepad1.justPressed(BTN_DPAD_DOWN)) payloadOut = !payloadOut;
+        payload.setPosition(payloadOut ? PAYLOAD_RELEASED : PAYLOAD_ONBOARD);
+
         // Arm: the stick moves the target angle, which is kept inside the safe range.
         const float rightY = gamepad1.rightY();   // was -rightY; flipped because stick up moved the arm down
         if (fabsf(rightY) > DEADBAND) armAngle += rightY * ARM_STEP;
@@ -141,6 +157,7 @@ public:
 
         telemetry.addData("mode", m.name);
         telemetry.addData("grip", gripClosed ? "CLOSED" : "OPEN");
+        telemetry.addData("payload", payloadOut ? "RELEASED" : "ONBOARD");
         telemetry.addData("arm", armAngle);
         telemetry.addData("fwd", fwdStick);
         telemetry.addData("turn", turnStick);
@@ -152,6 +169,7 @@ public:
         leftMotor.stop();
         arm.detach();
         gripper.detach();
+        payload.detach();
     }
 
 private:
@@ -165,6 +183,7 @@ private:
     DriveMode mode       = MODE_NORMAL;
     bool      estop      = false;
     bool      gripClosed = false;
+    bool      payloadOut = false;
     float     armAngle   = ARM_START;
 };
 
