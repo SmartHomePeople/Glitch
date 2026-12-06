@@ -14,16 +14,18 @@
 //    LT toggle ............ engine exit / stop (handled by the engine, not remapped here)
 //
 //  Drive modes (A and LB are mutually exclusive; press again to go back to NORMAL)
-//    NORMAL   75% top speed, soft centre (more precise than before)
+//    NORMAL   85% top speed, soft centre (was 75%)
 //    TURBO    100% top speed, linear response
 //    PRECISE  30% top speed, very soft centre
+//  Every mode eases speed up and down with separate limits (see MODES), so the
+//  robot does not lift on the 125 mm wheels when it starts or stops.
 //
 //  Emergency stop: D-pad UP freezes the robot. The motors stop, all other
 //  inputs are ignored, and the arm and gripper stay exactly where they are.
 //  Press D-pad UP again to release it; driving, arm and gripper then work as before,
 //  with the arm and gripper still at the angles they were frozen at.
 //
-//  STATUS: not yet compiled or run on the robot.
+//  STATUS: acceleration limits and 85% NORMAL not yet run on the robot.
 // =====================================================================
 #include "NRL.h"
 
@@ -36,20 +38,20 @@ static TankDrive drive(leftMotor, rightMotor);
 // ---------------------------------------------------------------------
 constexpr float ARM_START   =  60.0f;   // starts FULL UP (21 Nov re-measure). Change this if the stowed pose for the start box is different
 constexpr float ARM_MIN_DEG =  60.0f;   // arm full up (re-measured 21 Nov)
-constexpr float ARM_MAX_DEG = 120.0f;   // arm full down (re-measured 21 Nov)
-constexpr float ARM_STEP    =   1.0f;   // degrees per 10 ms tick at full stick
+constexpr float ARM_MAX_DEG = 125.0f;   // arm full down (was 120, re-measured 21 Nov; 125 set 4 Dec for the 125 mm wheels, not yet tried on the robot)
+constexpr float ARM_STEP    =   2.0f;   // degrees per 10 ms tick at full stick = 200 deg/s (was 1.0 = 100 deg/s)
 
-constexpr float GRIP_OPEN   =  35.0f;   // open for teleop (21 Nov: 35; fully open is 5): the gripper STARTS here
-constexpr float GRIP_CORE   =  75.0f;   // holding a CORE (re-measured 21 Nov). Fully closed with nothing in it is 85, so keep this below 85
-constexpr float GRIP_DEG_S  = 300.0f;   // closing and opening speed in degrees per second (was 150)
-constexpr float ARM_DEG_S   = 120.0f;
+constexpr float GRIP_OPEN   =  11.0f;   // open for teleop (21 Nov: 35; fully open is 5): the gripper STARTS here
+constexpr float GRIP_CORE   =  45.0f;   // holding a CORE (re-measured 21 Nov). Fully closed with nothing in it is 85, so keep this below 85
+constexpr float GRIP_DEG_S  = 500.0f;   // closing and opening speed in degrees per second (was 300, before that 150)
+constexpr float ARM_DEG_S   = 240.0f;   // arm speed cap in degrees per second (was 120). Must stay above ARM_STEP x 100
 
 // Payload servo (holds the payload). D-pad DOWN toggles between these two angles.
 // PAYLOAD_PIN: SERVO_3 is assumed. If the payload servo is plugged into another port, change it here.
 constexpr int   PAYLOAD_PIN      = SERVO_3;
-constexpr float PAYLOAD_ONBOARD  = 170.0f;  // payload held on the robot: the servo STARTS here
-constexpr float PAYLOAD_RELEASED = 110.0f;  // payload released
-constexpr float PAYLOAD_DEG_S    = 300.0f;  // turning speed in degrees per second
+constexpr float PAYLOAD_ONBOARD  = 80.0f;  // payload held on the robot: the servo STARTS here
+constexpr float PAYLOAD_RELEASED = 0.0f;  // payload released
+constexpr float PAYLOAD_DEG_S    = 500.0f;  // turning speed in degrees per second (was 300)
 
 // settleMs = 0: the servos HOLD their angle. The gripper starts open and the arm starts
 // stowed, so INIT does not sweep anything (R8.11). No setPosition() calls are needed in init().
@@ -62,21 +64,55 @@ static HexaServo payload{{ .signalPin = PAYLOAD_PIN, .startAngle = PAYLOAD_ONBOA
 // ---------------------------------------------------------------------
 enum DriveMode { MODE_NORMAL, MODE_TURBO, MODE_PRECISE };
 
+// Acceleration limits (added for the 125 mm wheels, which made the robot lift when
+// starting and stopping). All four are the most the command may change in ONE 10 ms
+// tick (the robot loop runs at 100 Hz), so 0.05 means 0 -> 0.85 takes about 170 ms.
+//   accel / decel           forward-back axis: speeding up / slowing down
+//   turnAccel / turnDecel   turning axis: speeding up / slowing down
+// A reversal (stick from forward to back) first slows to zero at the decel rate, then
+// speeds up the other way at the accel rate.
+// These are ESTIMATES, not yet tried on the robot. Tuning:
+//   still lifts/tips when STOPPING  -> lower decel     (stops further away, though)
+//   still lifts/tips when STARTING  -> lower accel
+//   feels sluggish / slides too far -> raise that value a little (0.01 at a time)
 struct ModeSettings
 {
     const char *name;
     float scale;       // top speed as a fraction of full power
     float expo;        // 0 = linear stick, 1 = fully cubic (very soft near the centre)
-    float ramp;        // how fast motor commands may change per tick
+    float accel;       // forward/back: most the command may RISE per tick
+    float decel;       // forward/back: most the command may FALL per tick
+    float turnAccel;   // turning: most the command may RISE per tick
+    float turnDecel;   // turning: most the command may FALL per tick
 };
 
 static const ModeSettings MODES[] = {
-    {"NORMAL",  0.75f, 0.5f, 0.20f},
-    {"TURBO",   1.00f, 0.0f, 0.30f},
-    {"PRECISE", 0.30f, 0.8f, 0.12f},
+    //  name       scale  expo  accel  decel  turnAccel turnDecel
+    {"NORMAL",  0.85f, 0.5f, 0.05f, 0.04f, 0.10f,    0.08f},   // scale was 0.75
+    {"TURBO",   1.00f, 0.0f, 0.04f, 0.03f, 0.08f,    0.06f},
+    {"PRECISE", 0.30f, 0.8f, 0.06f, 0.06f, 0.06f,    0.06f},
 };
 
-constexpr float DEADBAND = 0.05f;   // ignore tiny stick drift
+// TankDrive's own ramp (same rate up and down) is kept only as a backstop. Our limits
+// above change each wheel by at most accel + turnAccel = 0.15 per tick, so 0.20 never
+// gets in their way.
+constexpr float DRIVE_RAMP_BACKSTOP = 0.20f;
+
+constexpr float DEADBAND = 0.08f;   // ignore tiny stick drift / spring-back wobble (was 0.05)
+
+// Move `cur` one tick toward `target`. Speeding up (moving away from zero) uses `up`;
+// slowing down uses `down`. Crossing zero (a reversal) stops at zero first, so the
+// slow-down rate always applies to the braking part.
+static float stepAxis(float cur, float target, float up, float down)
+{
+    if (cur == target) return cur;
+    const bool speedingUp = (target > cur && cur >= 0.0f) || (target < cur && cur <= 0.0f);
+    if (speedingUp)
+        return (target > cur) ? fminf(cur + up, target) : fmaxf(cur - up, target);
+    const bool reversing = (cur > 0.0f && target < 0.0f) || (cur < 0.0f && target > 0.0f);
+    const float goal = reversing ? 0.0f : target;
+    return (goal > cur) ? fminf(cur + down, goal) : fmaxf(cur - down, goal);
+}
 
 // Soft centre: blends the stick with its cube, so small pushes give small speeds
 // and full deflection still gives full speed.
@@ -108,6 +144,8 @@ public:
         gripClosed  = false;      // the gripper starts OPEN
         payloadOut  = false;      // the payload starts ONBOARD
         armAngle    = ARM_START;
+        cmdFwd      = 0.0f;
+        cmdTurn     = 0.0f;
         applyMode(MODE_NORMAL);
     }
 
@@ -118,7 +156,9 @@ public:
         if (gamepad1.justPressed(BTN_DPAD_UP)) estop = !estop;
         if (estop)
         {
-            drive.stop();
+            drive.stop();          // instant, no ramp: an E-stop must stop at once
+            cmdFwd  = 0.0f;        // so driving restarts gently from zero on release
+            cmdTurn = 0.0f;
             telemetry.addData("STATE", "E-STOP");
             return;
         }
@@ -137,7 +177,13 @@ public:
         const ModeSettings &m = MODES[mode];
         const float turnStick = shape(gamepad1.rightX(), m.expo);
         const float fwdStick  = shape(gamepad1.leftY(), m.expo);   // was -leftY; flipped to fix inverted forward
-        drive.drive(turnStick, fwdStick);
+
+        // The mode's top speed is applied here (TankDrive's scale stays at 1.0), then the
+        // command eases toward the stick with separate speed-up and slow-down limits.
+        // Switching TURBO -> NORMAL at full stick also eases down instead of jumping.
+        cmdFwd  = stepAxis(cmdFwd,  fwdStick  * m.scale, m.accel,     m.decel);
+        cmdTurn = stepAxis(cmdTurn, turnStick * m.scale, m.turnAccel, m.turnDecel);
+        drive.drive(cmdTurn, cmdFwd);   // same swapped order as before (see NOTE above)
 
         // Gripper: one press closes on the CORE, the next press opens. Calling
         // setPosition() every tick lets the ramp close it gently.
@@ -159,8 +205,8 @@ public:
         telemetry.addData("grip", gripClosed ? "CLOSED" : "OPEN");
         telemetry.addData("payload", payloadOut ? "RELEASED" : "ONBOARD");
         telemetry.addData("arm", armAngle);
-        telemetry.addData("fwd", fwdStick);
-        telemetry.addData("turn", turnStick);
+        telemetry.addData("fwd", cmdFwd);     // what is actually being sent (after limits)
+        telemetry.addData("turn", cmdTurn);
     }
 
     void stop() override
@@ -176,11 +222,13 @@ private:
     void applyMode(DriveMode m)
     {
         mode = m;
-        drive.setScale(MODES[m].scale);
-        drive.setRampRate(MODES[m].ramp);
+        drive.setScale(1.0f);                       // top speed is applied in loop()
+        drive.setRampRate(DRIVE_RAMP_BACKSTOP);
     }
 
     DriveMode mode       = MODE_NORMAL;
+    float     cmdFwd     = 0.0f;   // limited forward/back command actually sent
+    float     cmdTurn    = 0.0f;   // limited turn command actually sent
     bool      estop      = false;
     bool      gripClosed = false;
     bool      payloadOut = false;

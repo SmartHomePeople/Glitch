@@ -35,8 +35,11 @@
 // the chassis middle sits near the box centre. 600 ms at 0.22 is an ESTIMATE
 // (speed at 0.22 not measured). Tune on the mat: all drive wheels must be on
 // the black square -> wheels short of the box: raise; robot past it: lower.
+// 6 Dec, 125 mm wheels (was ~95 mm): same command = ~1.32x faster, so timed
+// distances x0.76 (95/125). ESTIMATE from geometry, not measured.
+static constexpr float    WHEEL_SCALE      = 95.0f / 125.0f;
 static constexpr float    PARK_SPEED       = 0.22f;
-static constexpr uint16_t PARK_MS          = 600;
+static constexpr uint16_t PARK_MS          = (uint16_t)(600 * WHEEL_SCALE + 0.5f);   // 600 -> 456
 
 // ── Hardware ───────────────────────────────────────────────────────────────
 // Motor direction + floor from the 19 Nov Min Drive test: left NOT flipped,
@@ -67,7 +70,8 @@ static LineTuning parkTuning() {
     // turn itself looked good, but it stopped just short of the new line and
     // faulted TURN_TIMEOUT (C2 on run 1, C1 on run 2). Cause not known yet:
     // read "mask" and "turn deg" on screen at the next fault.
-    t.pivotMs       = 60;      // SDK default; looked right on the robot
+    t.pivotMs       = (uint16_t)(60 * WHEEL_SCALE + 0.5f);   // 60 -> 46: 60 looked right on the 95 mm wheels
+    t.boxConfirmMs  = (uint16_t)(150 * WHEEL_SCALE + 0.5f);  // 150 -> 114: how far it drives into the PARK box before stopping
     t.pivotSpeed    = 0.25f;   // SDK default
     t.turnSpeed     = 0.45f;   // SDK default
     t.turnSlowSpeed = 0.30f;   // SDK default; must stay above the spin floor

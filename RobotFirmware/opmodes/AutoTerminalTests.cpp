@@ -68,10 +68,15 @@ TankDrive drive(leftMotor, rightMotor);
 // Arm: higher angle = lower. Gripper: lower angle = more open.
 constexpr float ARM_STOW   =  60.0f;  // start pose = full up (re-measured 21 Nov, same as Basic). Must fit the START box
 constexpr float ARM_CARRY  =  60.0f;  // full up, carrying (re-measured 21 Nov)
-constexpr float ARM_DOWN   = 120.0f;  // full down to a CORE on the floor (re-measured 21 Nov)
-constexpr float GRIP_OPEN  =   5.0f;  // fully open (re-measured 21 Nov)
-constexpr float GRIP_HOLD  =  75.0f;  // holding a CORE (re-measured 21 Nov)
-constexpr float GRIP_EMPTY =  85.0f;  // fully closed, nothing in it (re-measured 21 Nov)
+constexpr float ARM_DOWN   = 125.0f;  // full down to a CORE on the floor (was 120, re-measured 21 Nov; 125 on 6 Dec for the 125 mm wheels, chassis ~15 mm higher, same as Basic. Not yet tried)
+// 6 Dec: gripper servo replaced. Angles copied from Basic.cpp (open 11, CORE 45).
+// Old servo was 5 / 75 / 85. The new servo's FULLY CLOSED angle is not measured,
+// so GRIP_EMPTY = the CORE angle: with nothing in it the jaws just stop there,
+// so it cannot press the jaws together and stall the servo. Measure it in
+// Servo Test and set it here if the gripper must close tighter (START box fit).
+constexpr float GRIP_OPEN  =  11.0f;  // open (Basic's open, new servo; was 5)
+constexpr float GRIP_HOLD  =  45.0f;  // holding a CORE (Basic's GRIP_CORE, new servo; was 75)
+constexpr float GRIP_EMPTY =  45.0f;  // closed, nothing in it: = GRIP_HOLD until measured (was 85)
 constexpr float ARM_DEG_S  = 110.0f;  // arm 100-120 deg/s (not flinging the CORE)
 constexpr float GRIP_DEG_S = 300.0f;
 
@@ -89,7 +94,8 @@ constexpr float GRIP_DEG_S = 300.0f;
 // 50 mm past the near edge of the bar, and about 25 mm past its far edge.
 // Not yet used to change the value: that also needs the distance from the
 // sensor bar to the gripper jaws (arm down) and the real reverse speed.
-constexpr long PICK_NUDGE_MS = -120;
+// 6 Dec: -120 was for the 95 mm wheels; x0.76 for 125 mm (same distance) -> -91.
+constexpr long PICK_NUDGE_MS = -(long)wheelMs(120);
 constexpr long DROP_NUDGE_MS = 0;
 
 // A/B switch. 21 Nov, first run with the arm (no COREs): WRONG JUNCTION at
@@ -99,7 +105,7 @@ constexpr long DROP_NUDGE_MS = 0;
 constexpr bool USE_MECHANISM = true;
 
 // startAngle = the pose it must be in BEFORE INIT, so INIT moves nothing
-// (R8.11): arm stowed (60), gripper fully closed (85). settleMs = 0: hold.
+// (R8.11): arm stowed (60), gripper closed (GRIP_EMPTY, 45). settleMs = 0: hold.
 HexaServo arm    {{ .signalPin = SERVO_1, .startAngle = ARM_STOW,   .settleMs = 0 }};
 HexaServo gripper{{ .signalPin = SERVO_2, .startAngle = GRIP_EMPTY, .settleMs = 0 }};
 
