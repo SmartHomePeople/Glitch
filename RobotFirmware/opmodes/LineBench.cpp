@@ -10,10 +10,10 @@
 //  (GlitchTuning.h), so what works here works there.
 //
 //    X           follow to the next junction (corners turn by themselves)
-//    D-pad UP    follow to the end of the line / onto the end bar
+//    D-pad UP    follow to the end of the line / onto the end bar (SLOW approach)
 //    D-pad LEFT  left()  — use where a junction step stopped
 //    D-pad RIGHT right() — use where a junction step stopped
-//    D-pad DOWN  U-turn
+//    D-pad DOWN  U-turn (slower spin, U_TURN_SPEED)
 //    RB          markHere()  — remember the junction the robot is stopped on
 //    A           retraceTo() — back to the marked junction (after a U-turn)
 //    LB          follow into the black box, then park(ms)
@@ -36,9 +36,9 @@ using namespace glitch;
 
 // ── Hardware (same as TerminalTests / Start to Park) ───────────────────────
 HexaDCMotor leftMotor {{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM,
-                         .flipped = false, .minDrive = 34 }};
+                         .flipped = false, .minDrive = 30 }};   // Min Drive 7 Dec, 125 mm wheels: highest 27 + 3 (was 34)
 HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
-                         .flipped = true,  .minDrive = 32 }};
+                         .flipped = true,  .minDrive = 29 }};   // Min Drive 7 Dec, 125 mm wheels: highest 26 + 3 (was 32)
 TankDrive drive(leftMotor, rightMotor);
 
 // Arm held stowed (60 = full up, re-measured 21 Nov) so it can't hang in front of the sensor bar.
@@ -86,7 +86,7 @@ public:
                 runAction(lineActions.followToJunction());
             } else if (gamepad1.justPressed(BTN_DPAD_UP)) {
                 lastStep = "to end";
-                runAction(lineActions.followToEnd());
+                runAction(slowFollowToEnd(lineActions));   // same slow approach as AUTO's Pick-Ups and Drops (6 Dec)
             } else if (gamepad1.justPressed(BTN_DPAD_LEFT)) {
                 lastStep = "left";
                 runAction(junctionTurn(lineActions, true));   // TURN_PIVOT_MS
@@ -95,7 +95,7 @@ public:
                 runAction(junctionTurn(lineActions, false));  // TURN_PIVOT_MS
             } else if (gamepad1.justPressed(BTN_DPAD_DOWN)) {
                 lastStep = "U-turn";
-                runAction(lineActions.uTurn());
+                runAction(slowUTurn(lineActions));   // same slower spin as AUTO (7 Dec)
             } else if (gamepad1.justPressed(BTN_RB)) {
                 lastStep = "mark";
                 runAction(lineActions.markHere(&benchMark));

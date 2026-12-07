@@ -29,8 +29,13 @@
 // =====================================================================
 #include "NRL.h"
 
-static HexaDCMotor leftMotor{{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM }};
-static HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM }};
+// minDrive (7 Dec): a small stick push used to give the motors less power than
+// they need to turn at all (Min Drive test, 125 mm wheels: left 27, right 26 of
+// 255), so the robot didn't move. With minDrive, any push past DEADBAND starts at
+// just above that floor, so the robot creeps instead of sitting still.
+// Same values as the AUTOs. Direction settings unchanged (none here).
+static HexaDCMotor leftMotor{{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM, .minDrive = 30 }};   // highest 27 + 3
+static HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM, .minDrive = 29 }};  // highest 26 + 3
 static TankDrive drive(leftMotor, rightMotor);
 
 // ---------------------------------------------------------------------

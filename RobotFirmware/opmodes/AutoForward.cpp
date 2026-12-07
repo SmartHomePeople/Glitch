@@ -60,9 +60,9 @@ constexpr int MAX_RECOVERIES = 4;
 
 // ── Hardware (same as Start to Park) ───────────────────────────────────────
 HexaDCMotor leftMotor {{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM,
-                         .flipped = false, .minDrive = 34 }};
+                         .flipped = false, .minDrive = 30 }};   // Min Drive 7 Dec, 125 mm wheels: highest 27 + 3 (was 34)
 HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
-                         .flipped = true,  .minDrive = 32 }};
+                         .flipped = true,  .minDrive = 29 }};   // Min Drive 7 Dec, 125 mm wheels: highest 26 + 3 (was 32)
 TankDrive drive(leftMotor, rightMotor);
 
 // Arm held stowed (110). Stow it by hand before INIT so INIT doesn't move it.

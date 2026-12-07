@@ -10,7 +10,13 @@
 namespace glitch {
 
 // ── Overall speed ─────────────────────────────────────────────────────────
-inline constexpr float SPEED_SCALE = 0.8f;   // 20 Nov: "reduce the overall speed"
+// 7 Dec, 125 mm wheels: "still going faster than before on the lines, reduce
+// overall speed for everything" -> 0.8 to 0.72. Floor: junctionSpeed becomes
+// 0.25 x 0.72 = 0.18, the slow approach's bar-crossing speed, which DID move
+// the robot on these wheels (Line Bench, 6-7 Dec). 0.15 stalled on the old
+// wheels, so don't go lower than 0.72 without a Min Drive check.
+// Timed distances below are divided by SPEED_SCALE, so they stay the same distance.
+inline constexpr float SPEED_SCALE = 0.72f;  // was 0.8 (20 Nov: "reduce the overall speed")
 
 // ── Wheel size ────────────────────────────────────────────────────────────
 // 6 Dec: wheels changed from ~95 mm to 125 mm. Same motor command = about
@@ -35,7 +41,7 @@ inline constexpr uint16_t wheelMs(float v) { return (uint16_t)(v * WHEEL_SCALE +
 // distance. Tune on the mat: all drive wheels must be on the black square ->
 // wheels short of the box: raise PARK_MS; robot past it: lower.
 inline constexpr float    PARK_SPEED      = 0.25f * SPEED_SCALE;
-inline constexpr uint16_t PARK_MS          = wheelMs(400 / SPEED_SCALE);   // 500 -> 380 (125 mm wheels)
+inline constexpr uint16_t PARK_MS          = wheelMs(400 / SPEED_SCALE);   // 556 -> 422 (125 mm wheels)
 
 // ── Line-following tuning ──────────────────────────────────────────────────
 // The SDK defaults ARE the Start to Park values (0.35 / 0.25 / 60 ms / 0.25 /
@@ -48,41 +54,46 @@ inline LineTuning testTuning() {
     const float k = SPEED_SCALE;
 
     // Speeds
-    t.followSpeed   *= k;   // 0.35 -> 0.28
-    t.junctionSpeed *= k;   // 0.25 -> 0.20
-    t.pivotSpeed    *= k;   // 0.25 -> 0.20
-    // Turn / spin / search speeds are NOT scaled (Start to Park values: 0.45,
-    // 0.30, 0.35). Run 1 of TerminalTests (20 Nov) at 0.36 / 0.24: at C4 the
-    // robot turned back the way it came. Slow spins stop short of the line
-    // (seen at C1/C2 in Start to Park too), the turn times out, and the
+    t.followSpeed   *= k;   // 0.35 -> 0.252
+    t.junctionSpeed *= k;   // 0.25 -> 0.18
+    t.pivotSpeed    *= k;   // 0.25 -> 0.18
+    // Turn / spin / search speeds are NOT scaled by SPEED_SCALE (Start to Park
+    // values: 0.45, 0.30, 0.35). Run 1 of TerminalTests (20 Nov) at 0.36 / 0.24:
+    // at C4 the robot turned back the way it came. Slow spins stop short of the
+    // line (seen at C1/C2 in Start to Park too), the turn times out, and the
     // search can catch the old line. See the direction check in loop().
-    t.startSpeed    *= k;   // 0.35 -> 0.28  (leaving the START box)
+    // 7 Dec, 125 mm wheels ("reduce everything"): the FAST spin and the search
+    // lowered 10%. Both stay well above 0.30. turnSlowSpeed stays 0.30 (0.24
+    // failed, above) and brakeSpeed stays 0.30 (it is a brake: lower = stops less).
+    t.turnSpeed     = 0.40f;   // was 0.45 (SDK default)
+    t.searchSpeed   = 0.32f;   // was 0.35 (SDK default)
+    t.startSpeed    *= k;   // 0.35 -> 0.252 (leaving the START box)
     t.parkSpeed     = PARK_SPEED;   // park(ms) speed (SDK 0.25 x SPEED_SCALE)
 
     // Distances driven "for X ms" — same distance at the lower speed, then
     // x0.76 for the 125 mm wheels (see WHEEL_SCALE).
-    t.pivotMs       = wheelMs(slowerMs(t.pivotMs));       // 60 -> 75 -> 57: roll before a corner turn
-    t.straightMs    = wheelMs(slowerMs(t.straightMs));    // 200 -> 250 -> 190
-    t.uTurnBackupMs = wheelMs(slowerMs(t.uTurnBackupMs)); // 300 -> 375 -> 285 (only without the gyro)
-    t.parkMs        = wheelMs(slowerMs(t.parkMs));        // 300 -> 375 -> 285 (SDK default; PARK_MS is what we use)
+    t.pivotMs       = wheelMs(slowerMs(t.pivotMs));       // 60 -> 83 -> 63: roll before a corner turn
+    t.straightMs    = wheelMs(slowerMs(t.straightMs));    // 200 -> 278 -> 211
+    t.uTurnBackupMs = wheelMs(slowerMs(t.uTurnBackupMs)); // 300 -> 417 -> 317 (only without the gyro)
+    t.parkMs        = wheelMs(slowerMs(t.parkMs));        // 300 -> 417 -> 317 (SDK default; PARK_MS is what we use)
 
     // Time limits — a slower robot needs longer.
     t.crossMaxMs     = slowerMs(t.crossMaxMs);     // 600 -> 750: crossing a tape (a cap: left long)
     // boxConfirmMs is also how far the robot drives INTO the box before it
     // stops, so it is a distance too: x0.76. Tape crossings are x0.76 shorter
     // as well, so it still outlasts one.
-    t.boxConfirmMs   = wheelMs(slowerMs(t.boxConfirmMs));  // 150 -> 188 -> 143
+    t.boxConfirmMs   = wheelMs(slowerMs(t.boxConfirmMs));  // 150 -> 208 -> 158
     t.turnMinMs      = slowerMs(t.turnMinMs);
     t.uTurnMinMs     = slowerMs(t.uTurnMinMs);
     t.leaveLineMs    = slowerMs(t.leaveLineMs);
-    t.turnTimeoutMs  = slowerMs(t.turnTimeoutMs);  // 3000 -> 3750
+    t.turnTimeoutMs  = slowerMs(t.turnTimeoutMs);  // 3000 -> 4167
     t.squareMaxMs    = slowerMs(t.squareMaxMs);
-    t.startTimeoutMs = slowerMs(t.startTimeoutMs); // 4000 -> 5000
+    t.startTimeoutMs = slowerMs(t.startTimeoutMs); // 4000 -> 5556
 
     // Junction brake pulse: less speed = less momentum to cancel. Same brake
     // speed, shorter pulse, so the stop point (and the turn) stays about the
     // same. (The turn brake pulse is unchanged: turn speeds are unchanged.)
-    t.brakeMs     = shorterMs(t.brakeMs);          // 80 -> 64
+    t.brakeMs     = shorterMs(t.brakeMs);          // 80 -> 58
     return t;
 }
 
@@ -96,7 +107,25 @@ inline LineTuning testTuning() {
 // TUNE ON LINE BENCH (D-pad LEFT/RIGHT): turn deg 80-100 = good;
 // under 80 -> raise by 10; turns past the branch / over 100 -> lower by 10.
 // 100 worked at the event on the 95 mm wheels; x0.76 for 125 mm -> 76.
-inline constexpr uint16_t TURN_PIVOT_MS = wheelMs(100);   // ESTIMATE for 125 mm wheels, not yet run
+// 6 Dec, Line Bench, 125 mm wheels, heading south, D-pad RIGHT into D1 with 76:
+// heading came out right (parallel to the D1 line) but the robot sat beside it,
+// mask .......# (line under the right-most sensor) = the robot's middle was past
+// the junction when it spun. Lowered by 20 (line was at the very edge of the bar).
+// 7 Dec, same test with 56: mask ......## / .....### / ......##, turn deg 92.79
+// (good angle, line still 1-2 sensors right of centre) -> lowered by 10.
+// 7 Dec, 46 (sensor as before): ......## / ...##### / ...####., turn deg 86 /
+// 82.91 / 83.21 -> more centred but short turns. Then the LINE SENSOR WAS
+// LOWERED (it rode ~15 mm higher on the 125 mm wheels) and recalibrated in
+// LINE TEST: Line Bench at 46 "seems to be working well" (team, 7 Dec).
+// 7 Dec, SPEED_SCALE 0.8 -> 0.72: pivotSpeed 0.20 -> 0.18, so the time is
+// stretched to roll the SAME distance as the 46 ms that worked.
+// If turns land under 80 deg -> raise the 46 by 5.
+// 7 Dec, after minDrive 34/32 -> 30/29 (a few % less power at 0.18), Line Bench,
+// D-pad RIGHT into D1 x3 at 51: turn deg 79 / 78 / 75, grid deg 86.06 / 89.60 /
+// 83.14. First two centred and square, third a bit short of centre. Turns ~5 deg
+// shorter than before the minDrive change (82-86) -> base 46 -> 48 (about +4%,
+// the same as the power lost), so 51 -> 53. Over 100 / line past centre -> back to 46.
+inline constexpr uint16_t TURN_PIVOT_MS = (uint16_t)(48 * 0.8f / SPEED_SCALE + 0.5f);   // 48 at 0.8 -> 53 at 0.72 (was 51)
 
 inline LineTuning junctionTurnTuning() {
     LineTuning t = testTuning();
@@ -111,8 +140,8 @@ inline LineTuning junctionTurnTuning() {
 // ticks, full brake pulse = less overshoot (reduces it, cannot remove it).
 // ESTIMATES, not yet run. Robot stops before the bar / "line lost" faults
 // -> raise SLOW_END_SPEED a little or ENDCONFIRM back to 3.
-inline constexpr float   SLOW_END_SPEED    = 0.20f;  // followSpeed 0.28 normally
-inline constexpr float   SLOW_JUNC_SPEED   = 0.18f;  // crossing the bar, 0.20 normally
+inline constexpr float   SLOW_END_SPEED    = 0.20f;  // followSpeed 0.252 normally (unchanged 7 Dec: end-bar stop tuned next)
+inline constexpr float   SLOW_JUNC_SPEED   = 0.18f;  // crossing the bar, 0.18 normally now too (lowest proven on these wheels)
 inline constexpr uint8_t SLOW_END_CONFIRM  = 2;      // SDK 4
 inline constexpr uint16_t SLOW_END_BRAKE_MS = 80;    // SDK 80 (testTuning 64)
 
@@ -140,6 +169,33 @@ inline ActionPtr junctionTurn(LineActions& la, bool left) {
     return sequential({
         instant([&la] { la.setTuning(junctionTurnTuning()); }),
         left ? la.left() : la.right(),
+        instant([&la] { la.setTuning(testTuning()); }),
+    });
+}
+
+// ── U-turn spin speed ─────────────────────────────────────────────────────
+// 7 Dec, 125 mm wheels: "the 180 deg rotate at the end of the line is still
+// pretty high". With the gyro, uTurn() spins at turnSpeed until ~150 deg, then
+// at turnSlowSpeed until ch3/ch4 catch the line (LineTuning.h). There is no
+// separate U-turn speed in the SDK, so turnSpeed is lowered for U-turns only
+// (0.40 -> 0.32). turnSlowSpeed stays 0.30: the spin floor (0.24 failed).
+// ESTIMATE, not yet run. Stalls / TURN TIMEOUT on a U-turn -> back up to 0.36.
+// Lower than 0.30 only after the Min Drive check says the pivot floor allows it.
+inline constexpr float U_TURN_SPEED = 0.32f;
+
+inline LineTuning uTurnTuning() {
+    LineTuning t = testTuning();
+    // Slower spin takes longer: stretch the time cap the same way (longer is safe).
+    t.turnTimeoutMs = (uint16_t)(t.turnTimeoutMs * (t.turnSpeed / U_TURN_SPEED) + 0.5f);   // 4167 -> 5208
+    t.turnSpeed     = U_TURN_SPEED;
+    return t;
+}
+
+// uTurn() with the slower spin, then back to normal tuning.
+inline ActionPtr slowUTurn(LineActions& la) {
+    return sequential({
+        instant([&la] { la.setTuning(uTurnTuning()); }),
+        la.uTurn(),
         instant([&la] { la.setTuning(testTuning()); }),
     });
 }

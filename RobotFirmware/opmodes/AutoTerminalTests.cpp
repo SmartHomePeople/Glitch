@@ -59,9 +59,9 @@ float angleDiff(float a, float b) {        // a - b, wrapped to -180..180
 
 // ── Hardware (same as Start to Park) ───────────────────────────────────────
 HexaDCMotor leftMotor {{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM,
-                         .flipped = false, .minDrive = 34 }};
+                         .flipped = false, .minDrive = 30 }};   // Min Drive 7 Dec, 125 mm wheels: highest 27 + 3 (was 34)
 HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
-                         .flipped = true,  .minDrive = 32 }};
+                         .flipped = true,  .minDrive = 29 }};   // Min Drive 7 Dec, 125 mm wheels: highest 26 + 3 (was 32)
 TankDrive drive(leftMotor, rightMotor);
 
 // ── Arm and gripper (angles from the Servo Test, handoff 19-20 Nov) ───────
@@ -95,7 +95,9 @@ constexpr float GRIP_DEG_S = 300.0f;
 // Not yet used to change the value: that also needs the distance from the
 // sensor bar to the gripper jaws (arm down) and the real reverse speed.
 // 6 Dec: -120 was for the 95 mm wheels; x0.76 for 125 mm (same distance) -> -91.
-constexpr long PICK_NUDGE_MS = -(long)wheelMs(120);
+// 7 Dec: SPEED_SCALE 0.8 -> 0.72 (parkSpeed 0.20 -> 0.18): stretched so the
+// back-up is the SAME distance as before -> -101.
+constexpr long PICK_NUDGE_MS = -(long)wheelMs(120.0f * 0.8f / SPEED_SCALE);
 constexpr long DROP_NUDGE_MS = 0;
 
 // A/B switch. 21 Nov, first run with the arm (no COREs): WRONG JUNCTION at
@@ -358,8 +360,12 @@ ActionPtr makeAction(const Step& s, int count) {
             return lineActions.retraceTo(s.mark);
         case Op::LEFT:        return junctionTurn(lineActions, true);   // longer pivot roll
         case Op::RIGHT:       return junctionTurn(lineActions, false);  // (GlitchTuning.h)
-        case Op::UTURN:       return lineActions.uTurn();
-        case Op::TO_END:      return lineActions.followToEnd();
+        case Op::UTURN:       return slowUTurn(lineActions);   // slower spin (7 Dec, GlitchTuning.h)
+        // 6 Dec, 125 mm wheels: on Line Bench the normal followToEnd() climbed onto
+        // a CORE 1 inch past a Drop end bar, and the U-turn then kicked it (the
+        // first CORE dropped at D1 is there on the 2nd visit). The Pick-Ups' slow
+        // approach stopped correctly at P1/P2 on these wheels, so Drops use it too.
+        case Op::TO_END:      return slowFollowToEnd(lineActions);   // was followToEnd()
         case Op::TO_END_PICK: return slowFollowToEnd(lineActions);   // GlitchTuning.h
         case Op::PAST_CORNER: return pastCorner();
         case Op::PICK:
@@ -383,7 +389,7 @@ class AutoTerminalTests : public NRLOpMode {
 public:
     void init() override {
         // Nothing here moves: motors begin stopped, arm and gripper hold the
-        // pose they were put in (arm stowed 110, gripper closed 130).
+        // pose they were put in (arm stowed 60, gripper closed 45).
         leftMotor.begin();
         rightMotor.begin();
         arm.setRampRate(ARM_DEG_S);       // before begin(): ramp from the start
@@ -453,7 +459,7 @@ public:
                             // corner and let the SDK turn it again.
                             backwardsFixes++;
                             runAction(lineActions.auto_()
-                                .uTurn()
+                                .then(slowUTurn(lineActions))
                                 .then(makeAction(STEPS[cur], left))
                                 .build());
                         } else {

@@ -45,9 +45,9 @@ static constexpr uint16_t PARK_MS          = (uint16_t)(600 * WHEEL_SCALE + 0.5f
 // Motor direction + floor from the 19 Nov Min Drive test: left NOT flipped,
 // right flipped. (AutoLinos.cpp still has the older left-flipped values.)
 static HexaDCMotor leftMotor {{ .dirPin = MOTOR_L_DIR, .pwmPin = MOTOR_L_PWM,
-                                .flipped = false, .minDrive = 34 }};
+                                .flipped = false, .minDrive = 30 }};   // Min Drive 7 Dec, 125 mm wheels: highest 27 + 3 (was 34)
 static HexaDCMotor rightMotor{{ .dirPin = MOTOR_R_DIR, .pwmPin = MOTOR_R_PWM,
-                                .flipped = true,  .minDrive = 32 }};
+                                .flipped = true,  .minDrive = 29 }};   // Min Drive 7 Dec, 125 mm wheels: highest 26 + 3 (was 32)
 static TankDrive drive(leftMotor, rightMotor);
 
 // Arm held in the stowed pose so it can't sag in front of the sensor bar.
