@@ -14,7 +14,7 @@
 //    LT toggle ............ engine exit / stop (handled by the engine, not remapped here)
 //
 //  Drive modes (A and LB are mutually exclusive; press again to go back to NORMAL)
-//    NORMAL   85% top speed, soft centre (was 75%)
+//    NORMAL   85% top speed, turning 57.5%, soft centre (was 75%)
 //    TURBO    100% top speed, linear response
 //    PRECISE  30% top speed, very soft centre
 //  Every mode eases speed up and down with separate limits (see MODES), so the
@@ -83,7 +83,8 @@ enum DriveMode { MODE_NORMAL, MODE_TURBO, MODE_PRECISE };
 struct ModeSettings
 {
     const char *name;
-    float scale;       // top speed as a fraction of full power
+    float scale;       // forward/back top speed as a fraction of full power
+    float turnScale;   // turning top speed (10 Dec: own value so NORMAL can turn slower)
     float expo;        // 0 = linear stick, 1 = fully cubic (very soft near the centre)
     float accel;       // forward/back: most the command may RISE per tick
     float decel;       // forward/back: most the command may FALL per tick
@@ -92,10 +93,12 @@ struct ModeSettings
 };
 
 static const ModeSettings MODES[] = {
-    //  name       scale  expo  accel  decel  turnAccel turnDecel
-    {"NORMAL",  0.85f, 0.5f, 0.05f, 0.04f, 0.10f,    0.08f},   // scale was 0.75
-    {"TURBO",   1.00f, 0.0f, 0.04f, 0.03f, 0.08f,    0.06f},
-    {"PRECISE", 0.30f, 0.8f, 0.06f, 0.06f, 0.06f,    0.06f},
+    //  name       scale  turnScale expo  accel  decel  turnAccel turnDecel
+    // NORMAL turnScale (10 Dec): halfway between PRECISE (0.30) and NORMAL (0.85)
+    // = 0.575. Forward/back stays 0.85. TURBO and PRECISE turn as before.
+    {"NORMAL",  0.85f, 0.575f,  0.5f, 0.05f, 0.04f, 0.10f,    0.08f},   // scale was 0.75; turn was 0.85
+    {"TURBO",   1.00f, 1.00f,   0.0f, 0.04f, 0.03f, 0.08f,    0.06f},
+    {"PRECISE", 0.30f, 0.30f,   0.8f, 0.06f, 0.06f, 0.06f,    0.06f},
 };
 
 // TankDrive's own ramp (same rate up and down) is kept only as a backstop. Our limits
@@ -187,7 +190,7 @@ public:
         // command eases toward the stick with separate speed-up and slow-down limits.
         // Switching TURBO -> NORMAL at full stick also eases down instead of jumping.
         cmdFwd  = stepAxis(cmdFwd,  fwdStick  * m.scale, m.accel,     m.decel);
-        cmdTurn = stepAxis(cmdTurn, turnStick * m.scale, m.turnAccel, m.turnDecel);
+        cmdTurn = stepAxis(cmdTurn, turnStick * m.turnScale, m.turnAccel, m.turnDecel);
         drive.drive(cmdTurn, cmdFwd);   // same swapped order as before (see NOTE above)
 
         // Gripper: one press closes on the CORE, the next press opens. Calling
