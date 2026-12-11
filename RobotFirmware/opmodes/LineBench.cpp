@@ -86,7 +86,7 @@ public:
                 runAction(lineActions.followToJunction());
             } else if (gamepad1.justPressed(BTN_DPAD_UP)) {
                 lastStep = "to end";
-                runAction(slowFollowToEnd(lineActions));   // same slow approach as AUTO's Pick-Ups and Drops (6 Dec)
+                runAction(slowFollowToEnd(lineActions, line));   // same slow approach as AUTO's Pick-Ups and Drops (6 Dec)
             } else if (gamepad1.justPressed(BTN_DPAD_LEFT)) {
                 lastStep = "left";
                 runAction(junctionTurn(lineActions, true));   // TURN_PIVOT_MS
@@ -101,7 +101,7 @@ public:
                 runAction(lineActions.markHere(&benchMark));
             } else if (gamepad1.justPressed(BTN_A)) {
                 lastStep = "retrace";
-                runAction(lineActions.retraceTo(&benchMark));
+                runAction(slowRetrace(lineActions, lineActions.retraceTo(&benchMark)));   // same TEMPORARY slow retrace as AUTO (10 Dec)
             } else if (gamepad1.justPressed(BTN_LB)) {
                 lastStep = "box+park";
                 runAction(lineActions.auto_()

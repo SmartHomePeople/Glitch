@@ -154,11 +154,77 @@ inline LineTuning slowEndTuning() {
     return t;
 }
 
-// followToEnd() with the slow tuning, then back to normal.
-inline ActionPtr slowFollowToEnd(LineActions& la) {
+// ── Crawl for the second half of a terminal line (10 Dec) ─────────────────
+// Team, 10 Dec: the robot picks/drops every CORE when it starts 4.3 in past the
+// end bar, but at the real 1 in it touches the CORE with its body and pushes it.
+// "After 1 second travelled on it (roughly half way), reduce the speed
+// drastically: well above minDrive, well below the current speed."
+// So the terminal is now two parts:
+//   1. SLOW_AFTER_MS of line following at slowEndTuning() (0.20, as before)
+//   2. followToEnd() at CRAWL_SPEED until the end bar (the SDK's own end stop,
+//      as before: a home-made end-bar stop broke U-turns on 21 Nov).
+// CRAWL_SPEED 0.10 ~= PWM 52 on these motors (minDrive 30 remaps 0..1 into
+// 30..255), against ~75 at 0.20 and the measured floor of 26-27: about half
+// the push above the floor. ESTIMATE, not yet run. Robot stalls / LINE LOST in
+// the crawl -> 0.12; still pushes the CORE -> 0.08 (not under 0.06: the SDK's
+// deadband zeroes commands under 10/255 = 0.04, and steering subtracts from it).
+// Brake pulse at the end bar halved with the speed (less momentum to cancel;
+// the full 80 ms at half speed could kick the robot backwards).
+// Part 1 also ends early if the bar is already under the sensors (6+ channels
+// dark), so a short terminal can't run off the end of the line.
+inline constexpr uint16_t SLOW_AFTER_MS  = 1000;   // ms at 0.20 before the crawl
+inline constexpr float    CRAWL_SPEED    = 0.10f;  // follow + bar-crossing speed in part 2
+inline constexpr uint16_t CRAWL_BRAKE_MS = 40;     // SLOW_END_BRAKE_MS x 0.10/0.20
+inline constexpr uint8_t  BAR_CHANNELS   = 6;      // this many dark = end bar under the sensors
+
+inline LineTuning crawlEndTuning() {
+    LineTuning t = slowEndTuning();
+    t.followSpeed   = CRAWL_SPEED;
+    t.junctionSpeed = CRAWL_SPEED;
+    t.brakeMs       = CRAWL_BRAKE_MS;
+    return t;
+}
+
+// Terminal approach: 1 s at the slow speed, then crawl to the end bar and stop
+// there (followToEnd()), then back to normal tuning.
+inline ActionPtr slowFollowToEnd(LineActions& la, HexaLineArray& line) {
+    auto t0 = std::make_shared<uint32_t>(0);
     return sequential({
-        instant([&la] { la.setTuning(slowEndTuning()); }),
+        instant([&la, t0] { la.setTuning(slowEndTuning()); *t0 = millis(); }),
+        la.followUntil([&line, t0] {
+            return millis() - *t0 >= SLOW_AFTER_MS || line.count() >= BAR_CHANNELS;
+        }),
+        instant([&la] { la.setTuning(crawlEndTuning()); }),
         la.followToEnd(),
+        instant([&la] { la.setTuning(testTuning()); }),
+    });
+}
+
+// ── TEMPORARY: slow drive back to the main line after a U-turn (10 Dec) ───
+// Team, 10 Dec, P3 (short terminal on the home track): "back to P3" failed
+// with UNEXPECTED END 0.2 s after the U-turn. The robot had U-turned, driven
+// forward and stopped with the sensor bar PAST the main line: it crossed the
+// T without counting it. Team: "temporarily make the bot approach the track
+// from the end of the terminal (after the U-turn) also slowly".
+// So every retraceTo() step (the drive back out of a terminal) follows at
+// CRAWL_SPEED (0.10) instead of 0.252: more ticks over the main line to see
+// the T. junctionSpeed and brakeMs are NOT changed: the stop on the T and the
+// turn that follows (TURN_PIVOT_MS) stay as tuned.
+// TEMPORARY: set SLOW_RETRACE = false for the competition (team will ask).
+inline constexpr bool  SLOW_RETRACE         = true;          // TEMPORARY, false = normal speed
+inline constexpr float RETRACE_FOLLOW_SPEED = CRAWL_SPEED;   // 0.10 (normal followSpeed 0.252)
+
+inline LineTuning retraceTuning() {
+    LineTuning t = testTuning();
+    if (SLOW_RETRACE) t.followSpeed = RETRACE_FOLLOW_SPEED;
+    return t;
+}
+
+// Runs a retrace action with retraceTuning(), then back to normal tuning.
+inline ActionPtr slowRetrace(LineActions& la, ActionPtr retrace) {
+    return sequential({
+        instant([&la] { la.setTuning(retraceTuning()); }),
+        retrace,
         instant([&la] { la.setTuning(testTuning()); }),
     });
 }
