@@ -14,9 +14,9 @@
 //    LT toggle ............ engine exit / stop (handled by the engine, not remapped here)
 //
 //  Drive modes (A and LB are mutually exclusive; press again to go back to NORMAL)
-//    NORMAL   85% top speed, turning 57.5%, soft centre (was 75%)
-//    TURBO    100% top speed, linear response
-//    PRECISE  30% top speed, very soft centre
+//    NORMAL   85% top speed, turning 45% with a softer centre, arm 120 deg/s with a soft centre
+//    TURBO    100% top speed, linear response, arm 140 deg/s (linear)
+//    PRECISE  30% top speed, very soft centre, arm same as NORMAL (120 deg/s, soft centre)
 //  Every mode eases speed up and down with separate limits (see MODES), so the
 //  robot does not lift on the 125 mm wheels when it starts or stops.
 //
@@ -44,12 +44,12 @@ static TankDrive drive(leftMotor, rightMotor);
 constexpr float ARM_START   =  60.0f;   // starts FULL UP (21 Nov re-measure). Change this if the stowed pose for the start box is different
 constexpr float ARM_MIN_DEG =  60.0f;   // arm full up (re-measured 21 Nov)
 constexpr float ARM_MAX_DEG = 125.0f;   // arm full down (was 120, re-measured 21 Nov; 125 set 4 Dec for the 125 mm wheels, not yet tried on the robot)
-constexpr float ARM_STEP    =   2.0f;   // degrees per 10 ms tick at full stick = 200 deg/s (was 1.0 = 100 deg/s)
+// Arm stick speed is now set per mode (armStep / armExpo in MODES below).
 
 constexpr float GRIP_OPEN   =  11.0f;   // open for teleop (21 Nov: 35; fully open is 5): the gripper STARTS here
 constexpr float GRIP_CORE   =  45.0f;   // holding a CORE (re-measured 21 Nov). Fully closed with nothing in it is 85, so keep this below 85
 constexpr float GRIP_DEG_S  = 500.0f;   // closing and opening speed in degrees per second (was 300, before that 150)
-constexpr float ARM_DEG_S   = 240.0f;   // arm speed cap in degrees per second (was 120). Must stay above ARM_STEP x 100
+constexpr float ARM_DEG_S   = 240.0f;   // arm speed cap in degrees per second (was 120). Must stay above the largest armStep x 100
 
 // Payload servo (holds the payload). D-pad DOWN toggles between these two angles.
 // PAYLOAD_PIN: SERVO_3 is assumed. If the payload servo is plugged into another port, change it here.
@@ -85,20 +85,27 @@ struct ModeSettings
     const char *name;
     float scale;       // forward/back top speed as a fraction of full power
     float turnScale;   // turning top speed (10 Dec: own value so NORMAL can turn slower)
-    float expo;        // 0 = linear stick, 1 = fully cubic (very soft near the centre)
+    float expo;        // forward/back stick: 0 = linear, 1 = fully cubic (very soft near the centre)
+    float turnExpo;    // turning stick, same idea (11 Dec: own value so NORMAL turns softer)
     float accel;       // forward/back: most the command may RISE per tick
     float decel;       // forward/back: most the command may FALL per tick
     float turnAccel;   // turning: most the command may RISE per tick
     float turnDecel;   // turning: most the command may FALL per tick
+    float armStep;     // arm: degrees per 10 ms tick at full stick (2.0 = 200 deg/s)
+    float armExpo;     // arm stick: 0 = linear, higher = softer near the centre
 };
 
 static const ModeSettings MODES[] = {
-    //  name       scale  turnScale expo  accel  decel  turnAccel turnDecel
-    // NORMAL turnScale (10 Dec): halfway between PRECISE (0.30) and NORMAL (0.85)
-    // = 0.575. Forward/back stays 0.85. TURBO and PRECISE turn as before.
-    {"NORMAL",  0.85f, 0.575f,  0.5f, 0.05f, 0.04f, 0.10f,    0.08f},   // scale was 0.75; turn was 0.85
-    {"TURBO",   1.00f, 1.00f,   0.0f, 0.04f, 0.03f, 0.08f,    0.06f},
-    {"PRECISE", 0.30f, 0.30f,   0.8f, 0.06f, 0.06f, 0.06f,    0.06f},
+    //  name       scale  turnScale expo  turnExpo accel  decel  turnAccel turnDecel armStep armExpo
+    // NORMAL (11 Dec, team asked for less sensitive turning and arm; estimates, not yet run on the robot):
+    //   turnScale 0.575 -> 0.45, turnExpo 0.5 -> 0.7, armStep 2.0 -> 1.2 (200 -> 120 deg/s), armExpo 0 -> 0.5.
+    //   Forward/back unchanged. TURBO and PRECISE drive/turn unchanged (their turnExpo = their old expo).
+    // Arm in TURBO / PRECISE (11 Dec, scaled from NORMAL's 120 deg/s by each mode's drive speed vs 0.85;
+    // estimates, not yet run on the robot): TURBO 120 x 1.00/0.85 = ~140 deg/s (armStep 2.0 -> 1.4, linear),
+    //   PRECISE was ~45 deg/s; team asked (11 Dec) for the same arm speed as NORMAL: armStep 1.2, armExpo 0.5.
+    {"NORMAL",  0.85f, 0.45f,   0.5f, 0.7f,    0.05f, 0.04f, 0.10f,    0.08f,    1.2f,   0.5f},   // scale was 0.75; turn was 0.85, then 0.575
+    {"TURBO",   1.00f, 1.00f,   0.0f, 0.0f,    0.04f, 0.03f, 0.08f,    0.06f,    1.4f,   0.0f},   // armStep was 2.0
+    {"PRECISE", 0.30f, 0.30f,   0.8f, 0.8f,    0.06f, 0.06f, 0.06f,    0.06f,    1.2f,   0.5f},   // arm same as NORMAL (was 0.45 / 0.8)
 };
 
 // TankDrive's own ramp (same rate up and down) is kept only as a backstop. Our limits
@@ -183,7 +190,7 @@ public:
         // was inverted, so only the forward sign changed. If the motors are rewired or
         // `flipped` is set later, this will need re-checking.
         const ModeSettings &m = MODES[mode];
-        const float turnStick = shape(gamepad1.rightX(), m.expo);
+        const float turnStick = shape(gamepad1.rightX(), m.turnExpo);
         const float fwdStick  = shape(gamepad1.leftY(), m.expo);   // was -leftY; flipped to fix inverted forward
 
         // The mode's top speed is applied here (TankDrive's scale stays at 1.0), then the
@@ -203,8 +210,9 @@ public:
         payload.setPosition(payloadOut ? PAYLOAD_RELEASED : PAYLOAD_ONBOARD);
 
         // Arm: the stick moves the target angle, which is kept inside the safe range.
+        // The mode sets the arm speed and its soft centre (shape() also applies DEADBAND).
         const float rightY = gamepad1.rightY();   // was -rightY; flipped because stick up moved the arm down
-        if (fabsf(rightY) > DEADBAND) armAngle += rightY * ARM_STEP;
+        armAngle += shape(rightY, m.armExpo) * m.armStep;
         if (armAngle < ARM_MIN_DEG) armAngle = ARM_MIN_DEG;
         if (armAngle > ARM_MAX_DEG) armAngle = ARM_MAX_DEG;
         arm.setPosition(armAngle);
