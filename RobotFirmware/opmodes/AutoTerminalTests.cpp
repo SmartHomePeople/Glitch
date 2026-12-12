@@ -69,14 +69,11 @@ TankDrive drive(leftMotor, rightMotor);
 constexpr float ARM_STOW   =  60.0f;  // start pose = full up (re-measured 21 Nov, same as Basic). Must fit the START box
 constexpr float ARM_CARRY  =  60.0f;  // full up, carrying (re-measured 21 Nov)
 constexpr float ARM_DOWN   = 125.0f;  // full down to a CORE on the floor (was 120, re-measured 21 Nov; 125 on 6 Dec for the 125 mm wheels, chassis ~15 mm higher, same as Basic. Not yet tried)
-// 6 Dec: gripper servo replaced. Angles copied from Basic.cpp (open 11, CORE 45).
-// Old servo was 5 / 75 / 85. The new servo's FULLY CLOSED angle is not measured,
-// so GRIP_EMPTY = the CORE angle: with nothing in it the jaws just stop there,
-// so it cannot press the jaws together and stall the servo. Measure it in
-// Servo Test and set it here if the gripper must close tighter (START box fit).
-constexpr float GRIP_OPEN  =  11.0f;  // open (Basic's open, new servo; was 5)
-constexpr float GRIP_HOLD  =  45.0f;  // holding a CORE (Basic's GRIP_CORE, new servo; was 75)
-constexpr float GRIP_EMPTY =  45.0f;  // closed, nothing in it: = GRIP_HOLD until measured (was 85)
+// 12 Dec: team set open 55 (AUTO only; Basic opens to 65) / closed 95 (same as Basic.cpp). Before: open 11, CORE 45/55;
+// old servo was 5 / 75 / 85. GRIP_EMPTY (start pose and after a drop) = closed 95 too.
+constexpr float GRIP_OPEN  =  55.0f;  // open in AUTO: 12 Dec set by the team to 55 (Basic opens to 65; was 11)
+constexpr float GRIP_HOLD  =  95.0f;  // closed on a CORE = Basic's GRIP_CORE (12 Dec; was 55)
+constexpr float GRIP_EMPTY =  95.0f;  // closed, nothing in it (start pose and after a drop). 12 Dec: = closed 95 (was 45)
 constexpr float ARM_DEG_S  = 110.0f;  // arm 100-120 deg/s (not flinging the CORE)
 constexpr float GRIP_DEG_S = 300.0f;
 
@@ -113,7 +110,7 @@ constexpr uint32_t BACKUP_SETTLE_MS = 150;       // let the robot stop rocking b
 constexpr bool USE_MECHANISM = true;
 
 // startAngle = the pose it must be in BEFORE INIT, so INIT moves nothing
-// (R8.11): arm stowed (60), gripper closed (GRIP_EMPTY, 45). settleMs = 0: hold.
+// (R8.11): arm stowed (60), gripper closed (GRIP_EMPTY, 95). settleMs = 0: hold.
 HexaServo arm    {{ .signalPin = SERVO_1, .startAngle = ARM_STOW,   .settleMs = 0 }};
 HexaServo gripper{{ .signalPin = SERVO_2, .startAngle = GRIP_EMPTY, .settleMs = 0 }};
 
@@ -438,7 +435,7 @@ class AutoTerminalTests : public NRLOpMode {
 public:
     void init() override {
         // Nothing here moves: motors begin stopped, arm and gripper hold the
-        // pose they were put in (arm stowed 60, gripper closed 45).
+        // pose they were put in (arm stowed 60, gripper closed 95).
         leftMotor.begin();
         rightMotor.begin();
         arm.setRampRate(ARM_DEG_S);       // before begin(): ramp from the start

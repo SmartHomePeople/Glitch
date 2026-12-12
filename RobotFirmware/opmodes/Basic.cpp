@@ -46,8 +46,8 @@ constexpr float ARM_MIN_DEG =  60.0f;   // arm full up (re-measured 21 Nov)
 constexpr float ARM_MAX_DEG = 125.0f;   // arm full down (was 120, re-measured 21 Nov; 125 set 4 Dec for the 125 mm wheels, not yet tried on the robot)
 // Arm stick speed is now set per mode (armStep / armExpo in MODES below).
 
-constexpr float GRIP_OPEN   =  11.0f;   // open for teleop (21 Nov: 35; fully open is 5): the gripper STARTS here
-constexpr float GRIP_CORE   =  45.0f;   // holding a CORE (re-measured 21 Nov). Fully closed with nothing in it is 85, so keep this below 85
+constexpr float GRIP_OPEN   =  65.0f;   // open: 12 Dec set by the team (was 11): the gripper STARTS here
+constexpr float GRIP_CORE   =  95.0f;   // closed on a CORE: 12 Dec set by the team (was 55, before that 45)
 constexpr float GRIP_DEG_S  = 500.0f;   // closing and opening speed in degrees per second (was 300, before that 150)
 constexpr float ARM_DEG_S   = 240.0f;   // arm speed cap in degrees per second (was 120). Must stay above the largest armStep x 100
 
