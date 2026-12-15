@@ -49,6 +49,18 @@ inline constexpr uint16_t PARK_MS          = wheelMs(400 / SPEED_SCALE);   // 55
 inline uint16_t slowerMs(uint16_t v) { return (uint16_t)(v / SPEED_SCALE + 0.5f); }
 inline uint16_t shorterMs(uint16_t v) { return (uint16_t)(v * SPEED_SCALE + 0.5f); }
 
+// ── Corner roll (13 Dec) ──────────────────────────────────────────────────
+// The SDK turns CORNERS by itself while following: brake, roll forward
+// pivotMs, spin. Corners used testTuning()'s 63 ms, set BEFORE the line sensor
+// moved 2.6 cm forward (12 Dec). Team, 13 Dec: terminals fine, but "the turns
+// on the main track don't work properly, and the bot spins onto some other
+// path" + FAIL "past P2, C2" NO BRANCH = corners spinning too early, the same
+// problem the junction turns had (53 -> 200 ms, TURN_PIVOT_MS). Before the
+// move the two rolls were close (corner 63, junction 53), so corners now use
+// the junction value too. ESTIMATE, not yet run. Corners turn short / catch
+// another line -> raise; robot ends past the corner / over-turns -> lower.
+inline constexpr uint16_t CORNER_PIVOT_MS = 200;   // was 63 (wheelMs(slowerMs(60)))
+
 inline LineTuning testTuning() {
     LineTuning t;                              // SDK defaults
     const float k = SPEED_SCALE;
@@ -72,7 +84,7 @@ inline LineTuning testTuning() {
 
     // Distances driven "for X ms" — same distance at the lower speed, then
     // x0.76 for the 125 mm wheels (see WHEEL_SCALE).
-    t.pivotMs       = wheelMs(slowerMs(t.pivotMs));       // 60 -> 83 -> 63: roll before a corner turn
+    t.pivotMs       = CORNER_PIVOT_MS;   // roll before a corner turn: 200 (13 Dec; was wheelMs(slowerMs(60)) = 63)
     t.straightMs    = wheelMs(slowerMs(t.straightMs));    // 200 -> 278 -> 211
     t.uTurnBackupMs = wheelMs(slowerMs(t.uTurnBackupMs)); // 300 -> 417 -> 317 (only without the gyro)
     t.parkMs        = wheelMs(slowerMs(t.parkMs));        // 300 -> 417 -> 317 (SDK default; PARK_MS is what we use)
@@ -125,7 +137,26 @@ inline LineTuning testTuning() {
 // 83.14. First two centred and square, third a bit short of centre. Turns ~5 deg
 // shorter than before the minDrive change (82-86) -> base 46 -> 48 (about +4%,
 // the same as the power lost), so 51 -> 53. Over 100 / line past centre -> back to 46.
-inline constexpr uint16_t TURN_PIVOT_MS = (uint16_t)(48 * 0.8f / SPEED_SCALE + 0.5f);   // 48 at 0.8 -> 53 at 0.72 (was 51)
+// 12 Dec: LINE SENSOR MOVED 2.6 cm FORWARD (team). All turn rolls above were tuned with
+// the old position: the wheels are now 2.6 cm further behind the junction when it is seen,
+// so turns will likely land short. Re-tune on Line Bench (turn deg 80-100, line centred).
+// 12 Dec, Line Bench, turn into P1 with 53 (new sensor position): turned a full 90 deg
+// but the sensor bar ended completely to the LEFT of P1's line = spun too early.
+// Base 48 -> 66 (+20 ms at 0.72, roughly the extra 2.6 cm; ESTIMATE, the robot's
+// speed at 0.18 is not measured). Still beside the line -> raise the 66 by 5-10;
+// line now on the other side / over 100 deg -> lower by 5-10.
+// 12 Dec, Line Bench, into P1 (right turn) with 73: turn deg 55, heading looked right
+// (the grid square-up straightens it), line beside the sensor bar. 55 deg = the spin
+// found the line early = still SHORT of the junction (old 46-56 gave 83-93 deg).
+// From the old turn-deg changes (~0.015 x sensor reach per ms), about +30 ms to reach
+// ~85 deg. Base 66 -> 95 (ESTIMATE). Turn deg under 80 -> raise; over 100 -> lower.
+// 13 Dec, team: after a junction the robot must roll SIGNIFICANTLY further forward
+// to land centred on the new line -> base 95 -> 126 (+34 ms at 0.72). ESTIMATE.
+// 13 Dec, team: "make it 160 ms" (set directly, at SPEED_SCALE 0.72).
+// 13 Dec, team set 200 on the robot: Line Bench into P1 turn deg 79.4, mask ..##.... (line
+// one sensor left of centre) = "works good". Still a touch short: if turns drift under 80
+// or the line sits further left, try 210.
+inline constexpr uint16_t TURN_PIVOT_MS = 200;   // team 13 Dec (code had 160 before; 106 and 73 too short; 53 before the sensor move)
 
 inline LineTuning junctionTurnTuning() {
     LineTuning t = testTuning();
@@ -140,8 +171,9 @@ inline LineTuning junctionTurnTuning() {
 // ticks, full brake pulse = less overshoot (reduces it, cannot remove it).
 // ESTIMATES, not yet run. Robot stops before the bar / "line lost" faults
 // -> raise SLOW_END_SPEED a little or ENDCONFIRM back to 3.
-inline constexpr float   SLOW_END_SPEED    = 0.20f;  // followSpeed 0.252 normally (unchanged 7 Dec: end-bar stop tuned next)
-inline constexpr float   SLOW_JUNC_SPEED   = 0.18f;  // crossing the bar, 0.18 normally now too (lowest proven on these wheels)
+// 13 Dec, team: "reduce the terminal speed": 0.20 -> 0.16, 0.18 -> 0.16 (not yet run).
+inline constexpr float   SLOW_END_SPEED    = 0.16f;  // first 1 s on a terminal (was 0.20; main track 0.252)
+inline constexpr float   SLOW_JUNC_SPEED   = 0.16f;  // crossing a bar in that first 1 s (was 0.18)
 inline constexpr uint8_t SLOW_END_CONFIRM  = 2;      // SDK 4
 inline constexpr uint16_t SLOW_END_BRAKE_MS = 80;    // SDK 80 (testTuning 64)
 
@@ -172,9 +204,17 @@ inline LineTuning slowEndTuning() {
 // the full 80 ms at half speed could kick the robot backwards).
 // Part 1 also ends early if the bar is already under the sensors (6+ channels
 // dark), so a short terminal can't run off the end of the line.
+// 12 Dec, venue arena run (battery 12.1 V): the robot STALLED on the terminal
+// lines and pushed COREs. Team: "not that slow on the junctions, but slower than
+// the main track". CRAWL_SPEED 0.10 -> 0.18: the lowest speed proven to move the
+// robot on the 125 mm wheels (home mat), still below the main track's 0.252.
+// Not yet run at the venue. Faster crawl = more overshoot at the end bar.
 inline constexpr uint16_t SLOW_AFTER_MS  = 1000;   // ms at 0.20 before the crawl
-inline constexpr float    CRAWL_SPEED    = 0.10f;  // follow + bar-crossing speed in part 2
-inline constexpr uint16_t CRAWL_BRAKE_MS = 40;     // SLOW_END_BRAKE_MS x 0.10/0.20
+// 13 Dec, team: "reduce the terminal speed": 0.18 -> 0.14. Below the 0.18 proven
+// on these wheels, above the 0.10 that stalled at the venue. Stalls (worse when
+// pushing a CORE into the open jaws) -> back toward 0.16-0.18.
+inline constexpr float    CRAWL_SPEED    = 0.14f;  // follow + bar-crossing speed in part 2 (was 0.18, before that 0.10)
+inline constexpr uint16_t CRAWL_BRAKE_MS = 56;     // SLOW_END_BRAKE_MS x 0.14/0.20 (was 72 at 0.18, 40 at 0.10)
 inline constexpr uint8_t  BAR_CHANNELS   = 6;      // this many dark = end bar under the sensors
 
 inline LineTuning crawlEndTuning() {
@@ -211,8 +251,8 @@ inline ActionPtr slowFollowToEnd(LineActions& la, HexaLineArray& line) {
 // the T. junctionSpeed and brakeMs are NOT changed: the stop on the T and the
 // turn that follows (TURN_PIVOT_MS) stay as tuned.
 // TEMPORARY: set SLOW_RETRACE = false for the competition (team will ask).
-inline constexpr bool  SLOW_RETRACE         = true;          // TEMPORARY, false = normal speed
-inline constexpr float RETRACE_FOLLOW_SPEED = CRAWL_SPEED;   // 0.10 (normal followSpeed 0.252)
+inline constexpr bool  SLOW_RETRACE         = false;         // 12 Dec: OFF for the venue (team asked). true = slow drive back (home track)
+inline constexpr float RETRACE_FOLLOW_SPEED = 0.10f;         // only if SLOW_RETRACE (was CRAWL_SPEED when that was 0.10; normal 0.252)
 
 inline LineTuning retraceTuning() {
     LineTuning t = testTuning();

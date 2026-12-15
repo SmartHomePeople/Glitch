@@ -69,38 +69,33 @@ TankDrive drive(leftMotor, rightMotor);
 constexpr float ARM_STOW   =  60.0f;  // start pose = full up (re-measured 21 Nov, same as Basic). Must fit the START box
 constexpr float ARM_CARRY  =  60.0f;  // full up, carrying (re-measured 21 Nov)
 constexpr float ARM_DOWN   = 125.0f;  // full down to a CORE on the floor (was 120, re-measured 21 Nov; 125 on 6 Dec for the 125 mm wheels, chassis ~15 mm higher, same as Basic. Not yet tried)
+constexpr float ARM_DROP   = (ARM_CARRY + ARM_DOWN) / 2.0f;  // 92.5: halfway down, where a CORE is released (12 Dec, team: no need to lower fully to drop)
 // 12 Dec: team set open 55 (AUTO only; Basic opens to 65) / closed 95 (same as Basic.cpp). Before: open 11, CORE 45/55;
 // old servo was 5 / 75 / 85. GRIP_EMPTY (start pose and after a drop) = closed 95 too.
 constexpr float GRIP_OPEN  =  55.0f;  // open in AUTO: 12 Dec set by the team to 55 (Basic opens to 65; was 11)
 constexpr float GRIP_HOLD  =  95.0f;  // closed on a CORE = Basic's GRIP_CORE (12 Dec; was 55)
 constexpr float GRIP_EMPTY =  95.0f;  // closed, nothing in it (start pose and after a drop). 12 Dec: = closed 95 (was 45)
-constexpr float ARM_DEG_S  = 110.0f;  // arm 100-120 deg/s (not flinging the CORE)
-constexpr float GRIP_DEG_S = 300.0f;
+constexpr float ARM_DEG_S  = 200.0f;  // 12 Dec, team: faster to save time (was 110). Flings/drops the CORE when lifting -> lower toward 150
+constexpr float GRIP_DEG_S = 500.0f;  // 12 Dec, team: faster to save time (was 300; Basic uses 500)
 
-// ── Back-up at the end bar, measured with the WHEEL ENCODERS (10 Dec) ─────
-// Team, 10 Dec: the robot picks and drops every CORE when the CORE starts
-// 4.3 in past the end bar; at the real 1 in it pushes it. Even with the sensor
-// bar stopped right on the end bar, the CORE would need to be 3.5 in away, so:
-// "always move back 2.5 inches before picking up a core and move 2.5 inches
-// backward after dropping a core", using the encoders (team's request: this
-// replaces the timed park(-101 ms) back-up and the "no encoders in AUTO" rule
-// for this one move).
-// Encoders: channel A only, rising edges (as Min Drive, 7 Dec): counts go up
-// whichever way the wheel turns, so this only ever drives BACKWARDS.
-// How far: set straight in encoder counts by the team (10 Dec), from runs:
-//   stop at  63 (screen ~b75)  -> "barely an inch or so"
-//   stop at 176 (screen ~b188) -> "way too far back"
-//   stop at 110 (screen ~b122, it rolls on ~12 after stopping) -> team's choice.
-// Check: "time" line shows "b<counts>" (incl. rolling on) after each back-up.
-// Too short -> raise BACKUP_COUNTS, too far -> lower it.
-// Uses the larger of the two sides, so an unplugged encoder makes it back up
-// LESS, never more. BACKUP_MAX_MS stops it anyway (shown as "bT").
-constexpr int      LEFT_ENC_PIN  = DIGITAL_D3;   // back-left:  board port D2 (GPIO37), as Min Drive
-constexpr int      RIGHT_ENC_PIN = DIGITAL_D2;   // back-right: board port D1 (GPIO36), as Min Drive
-constexpr uint32_t ENC_GLITCH_US = 50;           // ignore edges closer than this (noise)
-constexpr uint32_t BACKUP_COUNTS = 110;          // team, 10 Dec (was 176: too far; 63: too short)
-constexpr float    BACKUP_SPEED  = PARK_SPEED;   // 0.18: the speed the timed back-up used (it moved the robot)
-constexpr uint32_t BACKUP_MAX_MS = 3000;         // safety cap: stops the back-up even if the encoders give no counts
+// ── Back-up at the end bar: a TIMED reverse (13 Dec) ──────────────────────
+// Team, 10 Dec: "always move back 2.5 inches before picking up a core and move
+// 2.5 inches backward after dropping a core". 10-13 Dec this was measured with
+// the wheel encoders (63 counts ~1 in, 110 too far after the sensor move, then 70).
+// 13 Dec, team: "sometimes it doesn't reverse" -> "instead of using encoders,
+// use the same mechanism as the turn's fixed ms value". So: the SDK's own timed
+// drive, park(-ms), straight back at parkSpeed (0.18 = the turn roll's
+// pivotSpeed), then stop. No encoders anywhere in this OpMode again.
+// How long (ESTIMATE): the junction roll at the same 0.18 from standstill needed
+// +147 ms (53 -> 200) for the sensor's extra 2.6 cm, so ~57 ms per cm. 70
+// counts was ~2.8 cm (63 counts ~1 in) -> ~160 ms, minus a little for the
+// coasting the encoder count included -> 150.
+// Gripper lands in front of the CORE (too far back) -> lower; behind it -> raise.
+// The distance changes a little with the battery, like every timed roll.
+// 13 Dec: used AFTER DROPS only now (picks approach with the jaws open, no back-up).
+// 13 Dec, team after a run: "reverse back more at the end of the terminal after
+// dropping the core, everything else was perfect" -> 150 -> 250.
+constexpr uint16_t BACKUP_MS = 250;              // 13 Dec (was 150; before that BACKUP_COUNTS 70 with the encoders)
 constexpr uint32_t BACKUP_SETTLE_MS = 150;       // let the robot stop rocking before the arm moves
 
 // A/B switch. 21 Nov, first run with the arm (no COREs): WRONG JUNCTION at
@@ -135,65 +130,38 @@ ActionPtr moveServo(HexaServo& s, float to, unsigned long dwellMs) {
     });
 }
 
-// Pick at a Pick-Up end bar: open, arm down, close on the CORE, arm up.
-ActionPtr pickCore() {
+// Pause after each move (the last number) shortened 12 Dec to save time (team):
+// pick 950 -> 450 ms, drop 900 -> 400 ms in total. These pauses let the servo
+// catch up with its ramp. Misses the CORE / drops it -> raise the pause on
+// the step that fails (e.g. the close on the CORE back to 300).
+// Pick, 13 Dec (team's choice): open the gripper and lower the arm BEFORE the
+// approach to a Pick-Up end bar, so the open jaws arrive around the CORE as
+// the robot drives in; at the end bar just close and lift. No back-up before
+// a pick any more. The gripper reaches past the CORE when the robot stops on
+// the bar (~1.5 in since the sensor moved), so the jaws push the CORE that
+// far before the stop: if it slips out of the jaws or tips, this is why.
+// (Was: stop, back up, open, arm down, close, arm up.)
+ActionPtr readyToGrab() {   // before the approach
     return sequential({
-        moveServo(gripper, GRIP_OPEN, 150),
-        moveServo(arm, ARM_DOWN, 300),
-        moveServo(gripper, GRIP_HOLD, 300),
-        moveServo(arm, ARM_CARRY, 200),
+        moveServo(gripper, GRIP_OPEN, 50),
+        moveServo(arm, ARM_DOWN, 150),
     });
 }
-// Drop at a Drop end bar: arm down, open (CORE stays beyond the bar),
-// arm up, close the empty gripper so it can't catch anything on the way.
+ActionPtr grabCore() {      // at the end bar
+    return sequential({
+        moveServo(gripper, GRIP_HOLD, 150),
+        moveServo(arm, ARM_CARRY, 100),
+    });
+}
+// Drop at a Drop end bar: arm HALFWAY down (12 Dec, was full down), open (CORE
+// stays beyond the bar), arm up, close the empty gripper so it can't catch
+// anything on the way.
 ActionPtr dropCore() {
     return sequential({
-        moveServo(arm, ARM_DOWN, 300),
-        moveServo(gripper, GRIP_OPEN, 300),
-        moveServo(arm, ARM_CARRY, 200),
-        moveServo(gripper, GRIP_EMPTY, 100),
-    });
-}
-
-// Encoder counters (interrupts), same as Min Drive.
-volatile uint32_t encL = 0, encR = 0, encLastUsL = 0, encLastUsR = 0;
-void IRAM_ATTR leftEncIsr() {
-    const uint32_t now = micros();
-    if (now - encLastUsL > ENC_GLITCH_US) { encL = encL + 1; encLastUsL = now; }
-}
-void IRAM_ATTR rightEncIsr() {
-    const uint32_t now = micros();
-    if (now - encLastUsR > ENC_GLITCH_US) { encR = encR + 1; encLastUsR = now; }
-}
-uint32_t lastBackupCounts = 0;     // for telemetry ("b63" on the time line)
-bool     lastBackupTimedOut = false;
-bool     backupDone = false;       // any back-up yet this run (else nothing shown)
-
-// Straight back BACKUP_COUNTS encoder counts at BACKUP_SPEED, stop, settle.
-ActionPtr backUpEnc() {
-    auto startL = std::make_shared<uint32_t>(0);
-    auto startR = std::make_shared<uint32_t>(0);
-    auto t0     = std::make_shared<uint32_t>(0);
-    auto counted = [startL, startR] {
-        const uint32_t dl = encL - *startL, dr = encR - *startR;
-        return dl > dr ? dl : dr;
-    };
-    return sequential({
-        instant([startL, startR, t0] {
-            *startL = encL;
-            *startR = encR;
-            *t0 = millis();
-            lastBackupTimedOut = false;
-            drive.drive(-BACKUP_SPEED, 0.0f);   // straight back (TankDrive: forward < 0 = back)
-        }),
-        wait_until([counted, t0] {
-            if (counted() >= BACKUP_COUNTS) return true;
-            if (millis() - *t0 >= BACKUP_MAX_MS) { lastBackupTimedOut = true; return true; }
-            return false;
-        }),
-        instant([] { drive.stop(); }),
-        sleep_ms(BACKUP_SETTLE_MS),
-        instant([counted] { lastBackupCounts = counted(); backupDone = true; }),   // incl. coasting
+        moveServo(arm, ARM_DROP, 100),        // was 300
+        moveServo(gripper, GRIP_OPEN, 150),   // was 300 (time for the CORE to fall clear)
+        moveServo(arm, ARM_CARRY, 100),       // was 200
+        moveServo(gripper, GRIP_EMPTY, 50),   // was 100
     });
 }
 
@@ -202,6 +170,15 @@ HexaLineArray line{ hexaLineConfig() };
 // Tuning: SPEED_SCALE, park and testTuning() live in GlitchTuning.h (shared
 // with the Line Bench TELEOP).
 LineActions lineActions(drive, line, testTuning());
+
+// Straight back for BACKUP_MS at parkSpeed (SDK park(-ms), the same kind of
+// timed drive as the turn roll), then settle.
+ActionPtr backUp() {
+    return sequential({
+        lineActions.park(-(long)BACKUP_MS),
+        sleep_ms(BACKUP_SETTLE_MS),
+    });
+}
 
 // ── The route, one step at a time ──────────────────────────────────────────
 enum class Op : uint8_t { LEAVE_BOX, TO_JUNCTION, MARK, RETRACE, LEFT, RIGHT,
@@ -413,15 +390,18 @@ ActionPtr makeAction(const Step& s, int count) {
         // approach stopped correctly at P1/P2 on these wheels, so Drops use it too.
         // 10 Dec: 1 s at 0.20, then crawl at 0.10 to the end bar (GlitchTuning.h).
         case Op::TO_END:      return slowFollowToEnd(lineActions, line);   // was followToEnd()
-        case Op::TO_END_PICK: return slowFollowToEnd(lineActions, line);   // GlitchTuning.h
+        case Op::TO_END_PICK:   // arm down + gripper open first (13 Dec), then the slow approach
+            if (!USE_MECHANISM) return slowFollowToEnd(lineActions, line);
+            return sequential({ readyToGrab(), slowFollowToEnd(lineActions, line) });
         case Op::PAST_CORNER: return pastCorner();
-        // 10 Dec: back 2.5 in (encoders) BEFORE picking and AFTER dropping.
+        // Back-up AFTER dropping only (timed since 13 Dec). Picks: no back-up
+        // since 13 Dec, the jaws are already open around the CORE.
         case Op::PICK:
             if (!USE_MECHANISM) return sleep_ms(500);
-            return sequential({ backUpEnc(), pickCore() });
+            return grabCore();
         case Op::DROP:
             if (!USE_MECHANISM) return sleep_ms(500);
-            return sequential({ dropCore(), backUpEnc() });
+            return sequential({ dropCore(), backUp() });
         case Op::TO_BOX:      return lineActions.followToBox();
         case Op::PARK_DRIVE:  return lineActions.park(PARK_MS);
         case Op::STOP:        return lineActions.stop();
@@ -443,11 +423,6 @@ public:
         arm.begin();
         gripper.begin();
         line.begin();
-        // Wheel encoders for the 2.5 in back-up (reading only, nothing moves).
-        pinMode(LEFT_ENC_PIN, INPUT_PULLUP);
-        pinMode(RIGHT_ENC_PIN, INPUT_PULLUP);
-        attachInterrupt(digitalPinToInterrupt(LEFT_ENC_PIN), leftEncIsr, RISING);
-        attachInterrupt(digitalPinToInterrupt(RIGHT_ENC_PIN), rightEncIsr, RISING);
     }
 
     void start() override {
@@ -456,9 +431,6 @@ public:
         lineActions.clearFault();
         lineActions.resetCounts();
         lineActions.clearRoute();
-        lastBackupCounts = 0;
-        lastBackupTimedOut = false;
-        backupDone = false;
         markP1 = -1;
         markD1 = -1;
         markP3 = -1;
@@ -559,7 +531,7 @@ public:
                 lineActions.clearFault();
                 lineActions.clearRoute();
                 runAction(lineActions.auto_()
-                    .then(junctionTurn(lineActions, true))   // same 100 ms roll as every left/right
+                    .then(junctionTurn(lineActions, true))   // same TURN_PIVOT_MS roll as every left/right
                     .followToJunction(LineSide::RIGHT, 1)
                     .markHere(STEPS[cur].mark)
                     .build());
@@ -618,15 +590,10 @@ public:
         maskStr[8] = 0;
         float t = (mode == Mode::IDLE) ? 0.0f : (millis() - runStartMs) / 1000.0f;
         if (mode == Mode::DONE) t = (doneMs - runStartMs) / 1000.0f;
-        // + last encoder back-up: "b63" = counts backed (incl. coasting), "bT" = hit the time cap
-        static char bStr[10];
-        if (!backupDone)              bStr[0] = 0;
-        else if (lastBackupTimedOut)  snprintf(bStr, sizeof(bStr), " bT%u", (unsigned)lastBackupCounts);
-        else                          snprintf(bStr, sizeof(bStr), " b%u", (unsigned)lastBackupCounts);
         if (mode == Mode::FAILED)   // + how long the failed step had run
-            snprintf(timeStr, sizeof(timeStr), "%.1f s @%.1f%s", t, failStepMs / 1000.0f, bStr);
+            snprintf(timeStr, sizeof(timeStr), "%.1f s @%.1f", t, failStepMs / 1000.0f);
         else
-            snprintf(timeStr, sizeof(timeStr), "%.1f s%s", t, bStr);
+            snprintf(timeStr, sizeof(timeStr), "%.1f s", t);
         // Last junction as L/R/S + route-memory depth (guide 3.3 / 5.3).
         static char lastStr[16];
         const LineJunction& j = lineActions.lastJunction();
@@ -648,8 +615,6 @@ public:
         cancelActions();
         drive.stop();
         mode = Mode::IDLE;
-        detachInterrupt(digitalPinToInterrupt(LEFT_ENC_PIN));
-        detachInterrupt(digitalPinToInterrupt(RIGHT_ENC_PIN));
     }
 
 private:
@@ -680,3 +645,82 @@ private:
 };
 
 REGISTER_OPMODE(AutoTerminalTests, "TerminalTests", AUTO);
+
+// ── "Pick Line" (AUTO): one straight line, home table test (13 Dec) ────────
+// Team, 13 Dec: one taped line with an end bar, no junction. Tests the new
+// pick (arm down + gripper open on the approach) with the SAME code and
+// tuning as TerminalTests:
+//   arm down + open -> slow approach to the end bar (1 s + crawl) -> close
+//   + lift -> U-turn -> slow approach to the other end -> stop.
+// Place the robot on the line, square to it, facing the end bar, CORE 1 in
+// past the bar. Arm stowed (60) and gripper closed (95) before INIT.
+namespace {
+const char* plStep = "-";
+ActionPtr plNamed(const char* name) { return instant([name] { plStep = name; }); }
+}  // namespace
+
+class AutoPickLine : public NRLOpMode {
+public:
+    void init() override {
+        // Nothing here moves (R8.11): same as TerminalTests.
+        leftMotor.begin();
+        rightMotor.begin();
+        arm.setRampRate(ARM_DEG_S);
+        gripper.setRampRate(GRIP_DEG_S);
+        arm.begin();
+        gripper.begin();
+        line.begin();
+    }
+
+    void start() override {
+        lineActions.setTuning(testTuning());
+        lineActions.clearFault();
+        lineActions.resetCounts();
+        lineActions.clearRoute();
+        plStep = "-";
+        runStartMs = millis();
+        doneMs = 0;
+        // auto_(): once a line step faults, every later step is skipped.
+        runAction(lineActions.auto_()
+            .then(plNamed("arm down"))
+            .then(readyToGrab())
+            .then(plNamed("to end bar"))
+            .then(slowFollowToEnd(lineActions, line))
+            .then(plNamed("grab"))
+            .then(grabCore())
+            .then(plNamed("U-turn"))
+            .then(slowUTurn(lineActions))
+            .then(plNamed("to other end"))
+            .then(slowFollowToEnd(lineActions, line))
+            .then(plNamed("DONE"))
+            .then(instant([this] { doneMs = millis(); }))
+            .build());
+    }
+
+    void loop() override {
+        static char stepStr[32], maskStr[9], timeStr[16];
+        snprintf(stepStr, sizeof(stepStr), "%s%s", plStep,
+                 isActionRunning() ? "" : (doneMs ? "" : " (stopped)"));
+        uint8_t m = line.mask();
+        for (int i = 0; i < 8; i++) maskStr[i] = (m & (1 << i)) ? '#' : '.';
+        maskStr[8] = 0;
+        const uint32_t end = doneMs ? doneMs : millis();
+        snprintf(timeStr, sizeof(timeStr), "%.1f s", (end - runStartMs) / 1000.0f);
+        telemetry.addData("step", stepStr);
+        telemetry.addData("fault", lineActions.faultName());
+        telemetry.addData("mask", maskStr);        // ch0 (LEFT-most) first
+        telemetry.addData("turn deg", lineActions.lastTurnDegrees());
+        telemetry.addData("grid deg", lineActions.gridHeading());
+        telemetry.addData("time", timeStr);
+    }
+
+    void stop() override {
+        cancelActions();
+        drive.stop();
+    }
+
+private:
+    uint32_t runStartMs = 0, doneMs = 0;
+};
+
+REGISTER_OPMODE(AutoPickLine, "Pick Line", AUTO);
